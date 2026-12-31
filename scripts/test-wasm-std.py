@@ -12,7 +12,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE_CRATE_OVERLAYS = (
-    "nclr-voice", "hzr-p2p", "hzr-menu", "hzr-pack", "hzr-fetch", "hzr-device", "hzr-download", "hzr-community", "hzr-bytecode", "hzr-java-runtime", "hzr-fabric-runtime",
+    "hzr-p2p", "hzr-pack", "hzr-fetch", "hzr-device", "hzr-download", "hzr-community", "hzr-bytecode", "hzr-java-runtime", "hzr-fabric-runtime",
     "hzr-export", "hzr-export-behaviour", "hzr-export-blocks", "hzr-export-commands",
     "hzr-export-creative", "hzr-export-entity", "hzr-export-gameplay", "hzr-export-items",
     "hzr-export-mob", "hzr-export-models", "hzr-export-registries", "hzr-export-render",
@@ -46,10 +46,11 @@ def section(kind, payload):
 
 
 def layout_fixture(path):
-    # A valid shared member whose declared mod ABI deliberately differs. NclRf
-    # accepts an older layout for ABI-1 guests, but an explicitly declared
-    # incompatible ABI must be refused before layout selection; the guest
-    # exports the current transport signatures.
+    # A valid shared member whose API fingerprint deliberately differs. NclRf
+    # accepts an older layout for ABI-1 guests (a missing horizon_mod_abi also
+    # means legacy ABI 1), so this guest declares an incompatible mod ABI and
+    # exports the current transport signatures; the strict Layout refusal is
+    # what remains under test.
     module = b'\0asm\x01\0\0\0'
     module += section(0, name('dylink.0') + b'\x01\x04\0\0\0\0')
     types = (b'\x04'
@@ -70,24 +71,6 @@ def layout_fixture(path):
         "id='layout_probe'\nname='Layout probe'\nversion='1.0.0'\napi='0.2'\n"
         "capabilities=['registries']\n[wasm]\n"
         f"sha512='{hashlib.sha512(module).hexdigest()}'\ntoolchain='test'\nbuilt_with='test'\n")
-
-
-def check_linux_std(verifier, temporary, guest=None):
-    directory = temporary / 'linux-std'
-    directory.mkdir()
-    member = directory / 'horizon-wasm-std-1.99.1_legacy-linux.wasm'
-    original = (ROOT / 'ios/wasm-std' / member.name).read_bytes()
-    base = [verifier, directory, '--legacy', temporary / 'absent.wasm']
-    member.write_bytes(original)
-    run(base, contains=('shared-library link passed',))
-    if guest:
-        run(base + [guest.resolve()], contains=('package registration passed for 1 packages',))
-        print('PASS ABI 1 Linux guest links, initializes and registers with the Linux std alone')
-    # A valid extra custom section changes only the digest. The unversioned
-    # module must still be rejected even though its exports are identical.
-    member.write_bytes(original + section(0, name('digest-test')))
-    run(base, success=False, contains=('this shared std is older than the game',))
-    print('PASS only the pinned ABI 1 Linux std bytes are recognized')
 
 
 def check_loader(verifier, temporary):
@@ -127,8 +110,8 @@ def check_loader(verifier, temporary):
     (directory / 'b.wasm').unlink()
     fixture = temporary / 'layout_probe'
     layout_fixture(fixture)
-    run(base + [fixture], success=False, contains=('mod ABI 0 differs from runtime ABI 1', 'Rebuild with the matching SDK'))
-    print('PASS declared ABI mismatch is rejected before layout selection')
+    run(base + [fixture], success=False, contains=('Layout', 'built for another version'))
+    print('PASS API layout mismatch remains a distinct refusal')
     manifest = {'members': [{'file': 'a.wasm', 'sha256': '0' * 64}]}
     (directory / 'manifest.json').write_text(json.dumps(manifest))
     run(base + [package], success=False, contains=('SHA-256 mismatch', 'no valid standard-library'))
@@ -168,8 +151,7 @@ def check_preparation():
         env = {**os.environ, 'HORIZON_DIR': str(horizon)}
         run(['bash', 'scripts/prepare-horizon.sh'], env=env)
         paths = [horizon / 'crates/horizon-mod-wasm' / path
-                 for path in ('src/lib.rs', 'src/runtime.rs', 'src/module_cache.rs',
-                              'src/module_cache_tests.rs', 'Cargo.toml',
+                 for path in ('src/lib.rs', 'src/runtime.rs', 'Cargo.toml',
                               'src/standard_library.rs', 'src/bin/nclr-wasm-verify.rs')]
         paths += [horizon / path for path in (
             'crates/horizon-client-render/src/auth.rs',
@@ -218,57 +200,6 @@ def check_preparation():
             paths.extend(p for p in (horizon / relative).rglob('*') if p.is_file())
         # Compare every patched integration point as well as the copied modules.
         reverse_patches = (
-            'nclr-high-load-stability',
-            'nclr-multiversion-recovery',
-            'nclr-shadow-metal',
-            'nclr-shader-bandwidth',
-            'nclr-turn-performance',
-            'nclr-wasm-size-limit',
-            'nclr-mod-clock',
-            'nclr-multiversion-test-order',
-            'nclr-player-fps',
-            'nclr-shader-recovery',
-            'nclr-metal-volume',
-            'nclr-metal-archive',
-            'nclr-shader-disk',
-            'nclr-legacy-world-compat',
-            'fabric-singleplayer',
-            'nclr-farm-parity',
-            'nclr-fake-player-spawn-anchor',
-            'nclr-verifier-registration',
-            'nclr-mob-shear-tool-api',
-            'nclr-wasm-precompile',
-            'nclr-named-abi',
-            'nclr-menu-backgrounds',
-            'nclr-menu-studio',
-            'nclr-game-menu',
-            'nclr-redstone-parity',
-            'nclr-tnt-motion',
-            'nclr-server-preset',
-            'nclr-fresh-session',
-            'nclr-hdr-and-shader-limits',
-            'nclr-entity-frame-cost',
-            'nclr-json-number-compat',
-            'nclr-touchpad-layout-numbers',
-            'nclr-keypad-menu-modifiers',
-            'nclr-mod-content-json-numbers',
-            'nclr-dimension-221-compat',
-            'nclr-voice',
-            'nclr-sift-mod-api',
-            'nclr-mod-content-extensions',
-            'nclr-legacy-linux-std',
-            'nclr-lan-login-mode-pin',
-            'nclr-portal-lan-api',
-            'fabric-surface-use',
-            'fabric-placement-models',
-            'fabric-state-26-3',
-            'nclr-abi1-observers',
-            'nclr-mod-parity',
-            'nclr-stack-size-past-99-api',
-            'nclr-tweakeroo-creative-flat-apis',
-            'nclr-tweakeroo-tick-chat-apis',
-            'nclr-tweakeroo-render-apis',
-            'fabric-verified-catalog',
             'nclr-render-reuse',
             'nclr-metal-render',
             'nclr-play',
@@ -286,8 +217,6 @@ def check_preparation():
             'nclr-client-seed-api',
             'nclr-structure-bounds-api',
             'nclr-engine-restart',
-            'nclr-shader-compat',
-            'nclr-shader-loading',
             'nclr-shader-flow',
             'nclr-shader-angle',
             'nclr-shader-detail',
@@ -313,7 +242,6 @@ def check_preparation():
             'nclr-mob-break-and-placement',
             'nclr-launcher-return',
             'nclr-remote-mesh',
-            'nclr-chat-history-keyboard',
             'nclr-chat-safe-area',
             'nclr-world-compat',
             'nclr-menu-progress',
@@ -361,21 +289,17 @@ def check_preparation():
             'java-multiversion',
             'nclr-engine-2da1c007',
         )
-        order = json.loads(run(['bash', 'scripts/prepare-horizon.sh', '--list']))
-        assert list(reversed(reverse_patches)) == order["overlays"], "patch order mismatch"
-        assert list(SOURCE_CRATE_OVERLAYS) == order["crates"], "source crate order mismatch"
         delta = [line for patch in reverse_patches
                  for line in (ROOT / f'patches/{patch}.patch').read_text().splitlines()]
         fabric_files = [horizon / 'crates/horizon-client/src' / name for name in
                         ('fabric_items.rs', 'fabric_items/mod_protocol.rs', 'fabric_items/mod_protocol_tests.rs',
-                         'fabric_items/adapt.rs', 'fabric_items/behavior.rs', 'fabric_items/inheritance.rs', 'fabric_items/layouts.rs', 'fabric_items/local_states.rs', 'fabric_items/state_decl.rs', 'fabric_items/nested.rs', 'fabric_items/semantic.rs', 'fabric_items/vanilla-states-1.21.1.txt',
+                         'fabric_items/adapt.rs', 'fabric_items/behavior.rs', 'fabric_items/layouts.rs', 'fabric_items/nested.rs', 'fabric_items/semantic.rs', 'fabric_items/vanilla-states-1.21.1.txt',
                          'fabric_items/wire-1.21.1.txt', 'fabric_items/registry.rs', 'fabric_items/assets.rs', 'fabric_items/states.rs', 'fabric_items/screens.rs', 'fabric_items/runtime.rs', 'polymer.rs', 'game/network/remote/fabric_runtime.rs', 'game/network/remote/fabric_item_tests.rs')]
         fabric_files.extend(sorted((horizon / 'crates/horizon-client/src/fabric_items/runtime').rglob('*.rs')))
         paths.extend(fabric_files)
-        paths.append(horizon / "crates/horizon-client-render/src/gfx/panorama/custom.rs")
         paths.extend(horizon / 'crates' / name for name in (
             'hzr-export/src/models.rs', 'hzr-export/src/mod_layers.rs',
-            'hzr-bytecode/src/classfile.rs', 'hzr-bytecode/src/lib.rs', 'hzr-bytecode/src/flow.rs', 'hzr-bytecode/src/mixin.rs',
+            'hzr-bytecode/src/classfile.rs', 'hzr-bytecode/src/lib.rs', 'hzr-bytecode/src/flow.rs',
             'hzr-export-models/src/content.rs', 'hzr-export-models/src/components.rs', 'hzr-export-models/src/semantic.rs',
             'hzr-export-models/src/vanilla-behavior-1.21.1.txt',
             'hzr-export-models/src/vanilla-classes-1.21.1.txt', 'hzr-java-runtime/src/ir.rs',
@@ -384,13 +308,10 @@ def check_preparation():
             paths.extend((horizon / 'crates/hzr-export-models/src' / module).rglob('*.rs'))
         paths.extend(horizon / line[6:] for line in delta if line.startswith('+++ b/')
                      and (horizon / line[6:]).is_file())
-        paths.extend([horizon / "Cargo.toml", horizon / "crates/horizon-ios/Cargo.toml",
-                      horizon / "crates/horizon-ios/src/lib.rs", horizon / "third_party/winit/src/lib.rs"])
-        before = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in paths}
+        before = {path: path.read_bytes() for path in paths}
         run(['bash', 'scripts/prepare-horizon.sh'], env=env)
-        assert before == {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in paths}
+        assert before == {path: path.read_bytes() for path in paths}
         shutil.rmtree(horizon / 'crates/horizon-client-render/src/controlify_assets')
-        (horizon / 'crates/horizon-client-render/src/gfx/panorama/custom.rs').unlink()
         env['GIT_CEILING_DIRECTORIES'] = str(horizon.parent)
         for path in reversed(fabric_files):
             path.unlink()
@@ -451,22 +372,11 @@ def check_ipa(ipa, temporary):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--prepare-only', action='store_true')
-    parser.add_argument('--verifier', type=Path)
+    parser.add_argument('--verifier', type=Path, default=ROOT / '.local/horizon/target/fast/nclr-wasm-verify')
     parser.add_argument('--ipa', type=Path)
-    parser.add_argument('--linux-guest', type=Path, help='ABI 1 Preview 1 HMOD built on x86_64 Linux')
     args = parser.parse_args()
-    if args.prepare_only:
-        if args.ipa:
-            parser.error("--prepare-only cannot check an IPA")
-        check_preparation()
-        return
-    if args.verifier is None:
-        target = run(['bash', '-c', 'ROOT="$PWD"; source scripts/build-paths.sh; echo "$TARGET_DIR"'])
-        args.verifier = Path(target.strip()) / "fast/nclr-wasm-verify"
     with tempfile.TemporaryDirectory(prefix='nclr-wasm-regression-') as temporary:
         temporary = Path(temporary)
-        check_linux_std(args.verifier, temporary, args.linux_guest)
         check_loader(args.verifier, temporary)
         check_preflight(temporary)
         check_preparation()

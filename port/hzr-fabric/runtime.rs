@@ -2,12 +2,9 @@
 //! resource packs supply no class bytes. Connections share immutable class
 //! images, never statics, live menus, decoded payloads or player handles.
 mod blocks;
-pub use blocks::SurfaceUse;
 mod form;
 mod menu;
 mod services;
-#[cfg(test)]
-pub(super) mod surface_tests;
 mod translated;
 pub(super) use services::{Originals, service_index};
 mod wire;
@@ -16,7 +13,7 @@ use horizon_protocol::adapter::ids::{FabricCounts, FabricRegistry};
 use horizon_protocol::item::{FabricCodec, component};
 pub use hzr_fabric_runtime::INVENTORY_BYTES;
 use hzr_fabric_runtime::{Entrypoints, Runtime};
-use hzr_java_runtime::{Classes, VirtualFs};
+use hzr_java_runtime::Classes;
 pub use menu::{Draw, Layout, OPEN, Player, Request, Stack, is_open, needs_player};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,7 +22,7 @@ pub use translated::Label;
 
 const PREFIX: &str = "nclr/fabric_runtime/";
 const INDEX_LIMIT: usize = 1024 * 1024;
-const CLASS_LIMIT: usize = 512 * 1024;
+const CLASS_LIMIT: usize = 256 * 1024;
 pub(super) const TOTAL_LIMIT: usize = 32 * 1024 * 1024;
 
 /// Client-only evidence for a registered block that renders an item on its
@@ -51,7 +48,7 @@ pub(super) fn binary_name(name: &str) -> bool {
 pub(super) fn generated_path(path: &str) -> bool {
     matches!(
         path,
-        "entrypoints.json" | "classes.json" | "analysis.json" | "services.json" | "mixins.json" | "vanilla.json"
+        "entrypoints.json" | "classes.json" | "analysis.json" | "services.json"
     ) || path
         .strip_prefix("classes/")
         .and_then(|p| p.strip_suffix(".class"))
@@ -220,129 +217,10 @@ fn read_program(
             }
         }
     }
-    let overlay_path = format!("assets/{owner}/nclr/fabric_runtime/vanilla.json");
-    if m.content.files.binary_search(&overlay_path).is_ok() {
-        let bytes = m.content.reader()?.read(&overlay_path)?;
-        if bytes.len() > 512 * 1024 {
-            return Err("oversized vanilla overlay index".into());
-        }
-        let overlays: BTreeMap<String, Vec<(String, String)>> =
-            serde_json::from_slice(&bytes).map_err(|_| "malformed vanilla overlay index")?;
-        if overlays.len() > 256 {
-            return Err("vanilla overlay limit".into());
-        }
-        for (class, methods) in overlays {
-            if methods.len() > 4096 {
-                return Err("vanilla overlay method limit".into());
-            }
-            classes.set_overlay_methods(&class, methods);
-        }
-    }
-    let fs = m
-        .content
-        .source()
-        .parent()
-        .and_then(|profile| profile.parent())
-        .filter(|mods| mods.file_name().is_some_and(|name| name == "mods-java"))
-        .and_then(|mods| mods.parent())
-        .map(|home| VirtualFs::sandboxed(home.to_path_buf()))
-        .unwrap_or_default();
-    let mut resources = BTreeMap::new();
-    let mut resource_bytes = 0usize;
-    if let Ok(mut reader) = m.content.reader() {
-        for file in &m.content.files {
-            if !(file.starts_with("assets/") || file.starts_with("data/")) {
-                continue;
-            }
-            if resources.len() >= 4096 || resource_bytes >= 8 * 1024 * 1024 {
-                break;
-            }
-            if let Ok(bytes) = reader.read(file) {
-                if resource_bytes + bytes.len() <= 8 * 1024 * 1024 {
-                    resource_bytes += bytes.len();
-                    resources.insert(file.clone(), bytes);
-                }
-            }
-        }
-    }
-    let item_tags = collect_item_tags(&resources);
-    Runtime::load_with_resources(classes, &entries, enabled.clone(), fs, resources, item_tags, |warning| {
+    Runtime::load(classes, &entries, enabled.clone(), |warning| {
         log::warn!("Fabric runtime {owner}: {warning}");
     })
     .map_err(|e| e.to_string())
-}
-
-fn normalize_tag_id(id: &str) -> String {
-    let id = id.trim();
-    if id.contains(':') {
-        id.to_owned()
-    } else {
-        format!("minecraft:{id}")
-    }
-}
-
-fn collect_item_tags(resources: &BTreeMap<String, Vec<u8>>) -> BTreeMap<String, BTreeSet<String>> {
-    let mut raw: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (path, bytes) in resources {
-        let Some(rest) = path.strip_prefix("data/") else { continue };
-        let Some((ns, tail)) = rest.split_once("/tags/item/") else { continue };
-        let Some(file) = tail.strip_suffix(".json") else { continue };
-        if ns.is_empty() || file.is_empty() || bytes.len() > 256 * 1024 {
-            continue;
-        }
-        let Ok(json) = serde_json::from_slice::<serde_json::Value>(bytes) else { continue };
-        let Some(values) = json.get("values").and_then(|v| v.as_array()) else { continue };
-        let tag = format!("{ns}:{file}");
-        let entry = raw.entry(tag).or_default();
-        for value in values {
-            let id = match value {
-                serde_json::Value::String(s) => Some(s.clone()),
-                serde_json::Value::Object(o) => o.get("id").and_then(|x| x.as_str()).map(str::to_owned),
-                _ => None,
-            };
-            if let Some(id) = id {
-                if id.len() <= 256 {
-                    if let Some(ref_tag) = id.strip_prefix('#') {
-                        entry.push(format!("#{}", normalize_tag_id(ref_tag)));
-                    } else {
-                        entry.push(normalize_tag_id(&id));
-                    }
-                }
-            }
-        }
-    }
-    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for (tag, values) in &raw {
-        let set = out.entry(tag.clone()).or_default();
-        for value in values {
-            if !value.starts_with('#') {
-                set.insert(value.clone());
-            }
-        }
-    }
-    for _ in 0..8 {
-        let mut changed = false;
-        for (tag, values) in &raw {
-            let mut add = Vec::new();
-            for value in values {
-                if let Some(ref_tag) = value.strip_prefix('#') {
-                    if let Some(src) = out.get(ref_tag) {
-                        add.extend(src.iter().cloned());
-                    }
-                }
-            }
-            let set = out.entry(tag.clone()).or_default();
-            for item in add {
-                if set.insert(item) {
-                    changed = true;
-                }
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    out
 }
 
 /// Built once alongside an admitted content generation. Parsing never occurs
@@ -403,25 +281,17 @@ impl Programs {
             return result;
         }
         let enabled = super::mod_protocol::enabled(metadata);
-        // Limit retained programs independently of temporary class images.
-        // Failed initializers and data-only mods release their allocations.
-        let mut retained = TOTAL_LIMIT;
-        let mut work = 4 * TOTAL_LIMIT;
+        let mut left = TOTAL_LIMIT;
         let mut archives = services::Originals::default();
         for (m, owner) in imports {
             if !enabled.contains(&owner) {
                 continue;
             }
-            if result.templates.len() >= 64 || work == 0 {
+            if result.templates.len() >= 64 || left == 0 {
                 log::warn!("Fabric runtime generation limit");
                 break;
             }
-            let allowance = work.min(16 << 20);
-            let mut left = allowance;
-            let program = read_program(m, &owner, &enabled, &mut left, &mut archives);
-            let used = allowance - left;
-            work -= used;
-            match program {
+            match read_program(m, &owner, &enabled, &mut left, &mut archives) {
                 Ok(rt) => {
                     log::info!(
                         "Fabric runtime {owner}: {} menus, {} receivers, {} configs",
@@ -441,14 +311,7 @@ impl Programs {
                         || !rt.host.events.is_empty()
                         || !rt.host.config.files.is_empty()
                     {
-                        if used <= retained {
-                            retained -= used;
-                            result.templates.push(rt);
-                        } else {
-                            log::warn!(
-                                "Fabric runtime {owner}: retained class limit, skipping callbacks"
-                            );
-                        }
+                        result.templates.push(rt);
                     }
                 }
                 Err(e) => log::warn!("Fabric runtime {owner} disabled: {e}"),
@@ -667,7 +530,6 @@ mod tests {
     #[test]
     fn private_paths_are_exact_and_portable() {
         assert!(generated_path(&format!("classes/{}.class", "a".repeat(64))));
-        assert!(generated_path("vanilla.json"));
         for name in [
             "../bad.class",
             "entrypoints.json/info",

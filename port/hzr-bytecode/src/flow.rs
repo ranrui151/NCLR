@@ -94,16 +94,15 @@ pub fn decode(src: &Code, handlers: &[Handler]) -> Result<Body> {
                 extra = i16::from(input.byte()? as i8);
                 i32::from(index)
             }
-            0x99..=0xa8 | 0xc6..=0xc9 => {
+            0x99..=0xa7 | 0xc6..=0xc8 => {
                 branches.push(body.ops.len());
-                let rel = if code == 0xc8 || code == 0xc9 {
+                let rel = if code == 0xc8 {
                     input.int()?
                 } else {
                     input.word()? as i16 as i32
                 };
                 target(rel)?
             }
-            0xa9 => input.byte()? as i32,
             0xaa | 0xab => {
                 while input.at % 4 != 0 {
                     input.byte()?;
@@ -170,10 +169,10 @@ pub fn decode(src: &Code, handlers: &[Handler]) -> Result<Body> {
             | 0xbe
             | 0xbf
             | 0xc2
-            | 0xc3
-            | 0xca..=0xff => 0,
+            | 0xc3 => 0,
+            _ => return Err(format!("unsupported opcode {code:#x}")),
         };
-        if matches!(code,0x15..=0x19|0x36..=0x3a|0x84|0xa9) && arg as usize >= body.locals {
+        if matches!(code,0x15..=0x19|0x36..=0x3a|0x84) && arg as usize >= body.locals {
             return Err("invalid local slot".into());
         }
         body.ops.push(Op { code, arg, extra });
@@ -235,20 +234,6 @@ mod tests {
                 .ops[1]
                 .arg,
             3
-        );
-        let jsr = decode(&code(&[0xa8, 0, 3, 0xb1]), &[]).unwrap();
-        assert_eq!(jsr.ops[0].code, 0xa8);
-        assert_eq!(jsr.ops[0].arg, 1);
-        let ret = decode(&code(&[0xa9, 0]), &[]).unwrap();
-        assert_eq!(ret.ops[0].code, 0xa9);
-        assert_eq!(ret.ops[0].arg, 0);
-        let jsr_w = decode(&code(&[0xc9, 0, 0, 0, 5, 0xb1]), &[]).unwrap();
-        assert_eq!(jsr_w.ops[0].code, 0xc9);
-        assert_eq!(jsr_w.ops[0].arg, 1);
-        let reserved = decode(&code(&[0xca, 0xfe, 0xff, 0xcb, 0xfd, 0xb1]), &[]).unwrap();
-        assert_eq!(
-            reserved.ops.iter().map(|op| op.code).collect::<Vec<_>>(),
-            vec![0xca, 0xfe, 0xff, 0xcb, 0xfd, 0xb1]
         );
     }
 }

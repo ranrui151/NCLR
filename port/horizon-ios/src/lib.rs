@@ -100,41 +100,9 @@ pub unsafe extern "C" fn horizon_ios_fabric_semantic(
         let request = text(request).ok_or("无效的请求")?;
         horizon_client_lib::fabric_items::semantic::request(home.as_ref(), &profile, &request)
     })();
-    CString::new(result.unwrap_or_else(|e| {
-        if let Some(reason) = e.strip_prefix("state_layout:") {
-            serde_json::json!({"error":"属性顺序、条件或引用与当前本机证据不符，已保留先前布局。","layout_feedback":reason}).to_string()
-        } else {
-            serde_json::json!({"error":e}).to_string()
-        }
-    }))
+    CString::new(result.unwrap_or_else(|e| serde_json::json!({"error":e}).to_string()))
         .expect("JSON escapes NUL")
         .into_raw()
-}
-
-/// Validate a staged report without publishing files or altering switches.
-///
-/// # Safety
-/// All four strings must be NUL-terminated UTF-8. Free errors with nclr_community_free.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn horizon_ios_validate_fabric_report(
-    home: *const c_char,
-    profile: *const c_char,
-    path: *const c_char,
-    resources: *const c_char,
-) -> *mut c_char {
-    let validate = || -> Result<(), String> {
-        let home = text(home).ok_or("无效的游戏目录")?;
-        let version = text(profile).ok_or("无效的版本")?;
-        let path = text(path).ok_or("无效的报告路径")?;
-        let resources = text(resources).ok_or("无效的资源目录")?;
-        horizon_client_lib::fabric_items::semantic::validate_state_report(
-            home.as_ref(), &version, path.as_ref(), resources.as_ref(),
-        )
-    };
-    match validate() {
-        Ok(()) => std::ptr::null_mut(),
-        Err(error) => CString::new(error.replace('\0', "?")).unwrap().into_raw(),
-    }
 }
 
 /// Convert a user-selected Fabric archive to a content-only package.
@@ -149,23 +117,6 @@ pub unsafe extern "C" fn horizon_ios_convert_fabric_item(
     output: *const c_char,
     duck: *mut u8,
 ) -> *mut c_char {
-    unsafe { horizon_ios_convert_fabric_item_with_client(input, output, std::ptr::null(), duck) }
-}
-
-/// Convert a Fabric archive while using the player's own `client.jar` to
-/// resolve vanilla Mixin targets. A missing client JAR falls back to the
-/// bounded class pool from the archive itself.
-///
-/// # Safety
-/// All paths are NUL-terminated UTF-8; client_jar may be null. duck must point
-/// to a writable byte. Free a non-null error with nclr_community_free.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn horizon_ios_convert_fabric_item_with_client(
-    input: *const c_char,
-    output: *const c_char,
-    client_jar: *const c_char,
-    duck: *mut u8,
-) -> *mut c_char {
     use std::io::Write;
     let convert = || -> Result<(), String> {
         if !horizon_mod_package::mod_list::java_native_server() {
@@ -173,11 +124,7 @@ pub unsafe extern "C" fn horizon_ios_convert_fabric_item_with_client(
         }
         let input = text(input).ok_or("无效的 JAR 路径")?;
         let output = text(output).ok_or("无效的模组路径")?;
-        let client_jar = text(client_jar).map(std::path::PathBuf::from);
-        let (id, package) = horizon_client_lib::fabric_items::convert_file_with_client(
-            input.as_ref(),
-            client_jar.as_deref(),
-        )?;
+        let (id, package) = horizon_client_lib::fabric_items::convert_file(input.as_ref())?;
         unsafe { *duck = u8::from(id == "duckmod") };
         std::fs::File::create_new(output)
             .and_then(|mut file| file.write_all(&package))
@@ -207,56 +154,6 @@ pub unsafe extern "C" fn horizon_ios_fabric_codec_upgrade(
     ))
 }
 
-/// Configure a private, purgeable directory supplied by NSFileManager. The
-/// game and installer use the same cache even when switching instances.
-///
-/// # Safety
-/// root is null or a NUL-terminated UTF-8 path from the launcher.
-#[cfg(target_os = "ios")]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn horizon_ios_wasm_cache_root(root: *const c_char) -> i32 {
-    if root.is_null() {
-        return 0;
-    }
-    let Ok(path) = unsafe { CStr::from_ptr(root) }.to_str() else {
-        return 0;
-    };
-    i32::from(horizon_mod_wasm::install_cache_root(PathBuf::from(path)))
-}
-
-/// Called from a serial utility queue, never from UIKit's main thread. A GCD
-/// worker's small stack is not sufficient for the Wasmtime compiler. No guest
-/// code runs here. Returns compiled member count, zero for a hit, -1 on error.
-///
-/// # Safety
-/// path is null or a NUL-terminated UTF-8 path of a committed local package.
-#[cfg(target_os = "ios")]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn horizon_ios_precompile_mod(path: *const c_char) -> i32 {
-    if path.is_null() {
-        return -1;
-    }
-    let Ok(path) = unsafe { CStr::from_ptr(path) }.to_str() else {
-        return -1;
-    };
-    let path = PathBuf::from(path);
-    let worker = std::thread::Builder::new()
-        .name("NCLR mod compiler".into())
-        .stack_size(8 * 1024 * 1024)
-        .spawn(move || {
-            horizon_guest_stack::refresh_ios_budget();
-            horizon_mod_wasm::precompile_installed(&path)
-        });
-    match worker.map(|t| t.join()) {
-        Ok(Ok(Ok(count))) => count as i32,
-        Ok(Ok(Err(why))) => {
-            eprintln!("NCLR: WASM precompile skipped: {why}");
-            -1
-        }
-        _ => -1,
-    }
-}
-
 /// Reads an installed mod's ID and version warning for the launcher list.
 ///
 /// # Safety
@@ -277,13 +174,6 @@ pub unsafe extern "C" fn horizon_ios_local_mod_info(path: *const c_char) -> *mut
         CString::new(
             serde_json::json!({
                 "id": manifest.id, "versionMismatch": version_mismatch,
-                "wasmHash": manifest.wasm.as_ref().map(|w| w.sha512()),
-                "stateReport": horizon_client_lib::fabric_items::semantic::is_state_report(
-                    path.as_ref(), &manifest.id
-                ),
-                "stateDeclaration": horizon_client_lib::fabric_items::semantic::is_state_declaration(
-                    path.as_ref(), &manifest.id
-                ),
                 "jarProfile": horizon_mod_package::mod_list::jar_profile(&manifest),
                 "jarVersion": horizon_mod_package::mod_list::jar_version(&manifest).map(|p| p.version()),
             })
@@ -359,7 +249,6 @@ pub extern "C" fn horizon_ios_hardware_mouse_position(x: f64, y: f64) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn horizon_ios_hardware_mouse_button(button: i32, pressed: i32) {
-    if button == 0 { hzr_menu::PRESSED.store(pressed != 0, Ordering::Relaxed); }
     #[cfg(target_os = "ios")]
     winit::platform::ios::send_mouse_button(button.clamp(0, 255) as u8, pressed != 0);
     #[cfg(not(target_os = "ios"))]
@@ -434,7 +323,7 @@ pub extern "C" fn horizon_ios_pointer_hidden() -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn horizon_ios_display_hint(hz: u32) {
     #[cfg(target_os = "ios")]
-    if (1..=259).contains(&hz) {
+    if matches!(hz, 60 | 120) {
         horizon_client::entry::DISPLAY_HINT.store(hz, std::sync::atomic::Ordering::Relaxed);
     }
     #[cfg(not(target_os = "ios"))]
@@ -473,10 +362,7 @@ pub extern "C" fn horizon_ios_attach_launcher() {
 #[unsafe(no_mangle)]
 pub extern "C" fn horizon_ios_launcher_parked() -> i32 {
     #[cfg(target_os = "ios")]
-    {
-        use horizon_client::entry::ios_launcher;
-        if ios_launcher::launch_failed() { 2 } else { i32::from(ios_launcher::parked()) }
-    }
+    { i32::from(horizon_client::entry::ios_launcher::parked()) }
     #[cfg(not(target_os = "ios"))]
     { 0 }
 }
@@ -721,7 +607,6 @@ pub extern "C" fn horizon_ios_set_keyboard_layout(
     safe_left: f64,
     safe_right: f64,
 ) {
-    hzr_menu::safe_area([safe_left as f32, safe_top as f32, safe_right as f32, safe_bottom as f32]);
     #[cfg(target_os = "ios")]
     horizon_client::chat::set_ios_keyboard_frame(
         [top, bottom, safe_top, safe_bottom],
@@ -794,7 +679,6 @@ pub extern "C" fn horizon_ios_file_picker_done(request: u64, copied: i32) {
 /// does not deliver touches to winit's view itself.
 #[unsafe(no_mangle)]
 pub extern "C" fn horizon_ios_touch(id: u64, phase: i32, x: f64, y: f64) {
-    hzr_menu::PRESSED.store(phase <= 1, Ordering::Relaxed);
     #[cfg(target_os = "ios")]
     {
         use std::sync::atomic::{AtomicU32, Ordering};
@@ -872,7 +756,6 @@ pub extern "C" fn horizon_ios_run(resources: *const c_char, game_dir: *const c_c
     }
     #[cfg(target_os = "ios")]
     {
-        horizon_guest_stack::refresh_ios_budget();
         horizon_guest_stack::run_ios_main(|| run_engine(resources, game_dir)).unwrap_or_else(|error| {
             eprintln!("Horizon: iOS main stack unavailable: {error}");
             5
@@ -880,31 +763,6 @@ pub extern "C" fn horizon_ios_run(resources: *const c_char, game_dir: *const c_c
     }
     #[cfg(not(target_os = "ios"))]
     run_engine(resources, game_dir)
-}
-
-fn load_session(
-    launch: &horizon_mod_package::selection::LaunchArguments,
-) -> horizon_mod_package::selection::StartupPackages {
-    // Content and behaviour are one mod: load the wasm group before the
-    // game selects content, so a refused behaviour also hides its
-    // models and items (`code_startup_refused`).
-    let (mut wasm, packages) =
-        horizon_mod_wasm::load_installed(launch, &horizon_client::logging::player_dir());
-    // The launcher's Mods page reads this after the run; a refused
-    // behaviour also disables that mod's content (`startup_refused`).
-    let _ = WASM_REFUSAL_REPORT.set(launch.context.game_dir.join("nclr-wasm-refusals.txt"));
-    let report: String = wasm
-        .refused
-        .iter()
-        .map(|(id, why)| format!("{id}\t{why}\n"))
-        .collect();
-    let _ = std::fs::write(
-        launch.context.game_dir.join("nclr-wasm-refusals.txt"),
-        report,
-    );
-    let mods = std::mem::take(&mut wasm.mods);
-    mod_api::__private::install(mods.into());
-    packages
 }
 
 // Keep the startup frame off the host stack even with release LTO.
@@ -928,7 +786,7 @@ fn run_engine(resources: *const c_char, game_dir: *const c_char) -> i32 {
         eprintln!("Horizon: cannot enter game directory: {error}");
         return 4;
     }
-    let startup = match horizon_client::entry::prepare_ios(resources.clone(), game_dir) {
+    let startup = match horizon_client::entry::prepare_ios(resources, game_dir) {
         Ok(startup) => startup,
         Err(error) => {
             eprintln!("Horizon: {error}");
@@ -968,14 +826,30 @@ fn run_engine(resources: *const c_char, game_dir: *const c_char) -> i32 {
         "Horizon: iOS run: platform installed; entering entry::start after {} ms",
         entry_started.elapsed().as_millis()
     );
-    horizon_client::entry::install_ios_sessions(horizon_client::entry::IosSessions {
-        resources,
-        load: load_session,
-        unload: horizon_mod_wasm::shutdown_session,
-    });
     horizon_client::entry::start(
         horizon_mod_package::runtime::Runtime::default(),
-        |_, launch| (load_session(launch), ()),
+        |_, launch| {
+            // Content and behaviour are one mod: load the wasm group before the
+            // game selects content, so a refused behaviour also hides its
+            // models and items (`code_startup_refused`).
+            let (mut wasm, packages) =
+                horizon_mod_wasm::load_installed(launch, &horizon_client::logging::player_dir());
+            // The launcher's Mods page reads this after the run; a refused
+            // behaviour also disables that mod's content (`startup_refused`).
+            let _ = WASM_REFUSAL_REPORT.set(launch.context.game_dir.join("nclr-wasm-refusals.txt"));
+            let report: String = wasm
+                .refused
+                .iter()
+                .map(|(id, why)| format!("{id}\t{why}\n"))
+                .collect();
+            let _ = std::fs::write(
+                launch.context.game_dir.join("nclr-wasm-refusals.txt"),
+                report,
+            );
+            let mods = std::mem::take(&mut wasm.mods);
+            mod_api::__private::install(mods.into());
+            (packages, wasm)
+        },
         horizon_client::entry::CodeRuntime {
             initialize: |inventory| {
                 horizon_mod_wasm::initialize(inventory);
@@ -984,7 +858,7 @@ fn run_engine(resources: *const c_char, game_dir: *const c_char) -> i32 {
                         .iter()
                         .map(|(id, why)| format!("{id}\t{why}\n"))
                         .collect();
-                    if let Err(error) = std::fs::write(path.as_ref(), report) {
+                    if let Err(error) = std::fs::write(path, report) {
                         eprintln!("write wasm initialization refusals: {error}");
                     }
                 }
@@ -1004,7 +878,7 @@ fn run_engine(resources: *const c_char, game_dir: *const c_char) -> i32 {
     );
     0
 }
-static WASM_REFUSAL_REPORT: horizon_core::session::Slot<PathBuf> = horizon_core::session::Slot::new();
+static WASM_REFUSAL_REPORT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
 /// The resource tables a prepared folder cannot boot without (`route3/AUDIT.md`).
 ///
@@ -1358,123 +1232,4 @@ pub extern "C" fn horizon_ios_forget_downloads(
         Ok(_) => std::ptr::null(),
         Err(error) => message(&error),
     }
-}
-
-/// Read or stage a menu. `activate` is only used by the launcher at a new game
-/// session. Inspecting another instance never changes the running game's menu.
-///
-/// # Safety
-/// All three inputs must be valid, NUL-terminated UTF-8 strings for this call.
-/// Release the result with horizon_ios_free_string.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn horizon_ios_game_menu(
-    op: *const c_char,
-    src: *const c_char,
-    dst: *const c_char,
-) -> *mut c_char {
-    if op.is_null() || src.is_null() || dst.is_null() {
-        return std::ptr::null_mut();
-    }
-    let (Ok(op), Ok(src), Ok(dst)) = (unsafe {
-        (CStr::from_ptr(op).to_str(), CStr::from_ptr(src).to_str(), CStr::from_ptr(dst).to_str())
-    }) else { return std::ptr::null_mut() };
-    let root = std::path::Path::new(src);
-    let result = if matches!(op, "activate" | "activate-fabric") {
-        let (player, version) = dst.split_once('\n').unwrap_or(("", dst));
-        hzr_menu::activate_for(root, player, version, op == "activate-fabric");
-        hzr_menu::active().map(|m| m.info()).unwrap_or_else(|| serde_json::json!({"active":false}))
-    } else if op == "press" {
-        serde_json::json!({"queued":hzr_menu::surface::submit(src, dst)})
-    } else {
-        hzr_menu::request(op, root, std::path::Path::new(dst))
-    };
-    CString::new(result.to_string()).unwrap_or_default().into_raw()
-}
-
-/// Called by the full launcher before starting the game loop. A true result
-/// means UIKit has covered this specific frame with a custom page.
-#[unsafe(no_mangle)]
-pub extern "C" fn horizon_ios_set_menu_presenter(presenter: extern "C" fn(u64) -> bool) {
-    hzr_menu::surface::set_presenter(presenter);
-}
-
-/// Current foreground menu and available native actions. No allocation per display tick.
-#[unsafe(no_mangle)]
-pub extern "C" fn horizon_ios_menu_surface() -> u64 {
-    hzr_menu::surface::visible()
-}
-
-/// True while the last submitted HUD still has an opaque menu cover.
-#[unsafe(no_mangle)]
-pub extern "C" fn horizon_ios_menu_covered() -> bool {
-    hzr_menu::surface::covered()
-}
-
-/// Decode imported local Vorbis audio on a worker. Restrict duration, number
-/// of channels and decoded bytes independently of compressed file size.
-/// # Safety
-/// Input is a readable span of len bytes. out_len points to writable storage.
-/// The caller releases a non-null result with horizon_ios_free_menu_audio.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn horizon_ios_menu_audio(
-    input: *const u8,
-    len: usize,
-    out_len: *mut usize,
-) -> *mut u8 {
-    if input.is_null() || out_len.is_null() || len > 32 * 1024 * 1024 {
-        return std::ptr::null_mut();
-    }
-    let bytes = unsafe { std::slice::from_raw_parts(input, len) };
-    let Some(data) = std::panic::catch_unwind(|| menu_vorbis(bytes)).ok().flatten() else {
-        return std::ptr::null_mut();
-    };
-    unsafe { *out_len = data.len() };
-    Box::into_raw(data.into_boxed_slice()).cast()
-}
-
-/// # Safety
-/// Pass exactly the pointer and length returned by horizon_ios_menu_audio, once.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn horizon_ios_free_menu_audio(data: *mut u8, len: usize) {
-    if !data.is_null() {
-        unsafe { drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(data, len))) };
-    }
-}
-
-fn menu_vorbis(bytes: &[u8]) -> Option<Vec<u8>> {
-    use symphonia::core::{audio::SampleBuffer, io::MediaSourceStream, probe::Hint};
-    if !bytes.starts_with(b"OggS") { return None }
-    let stream = MediaSourceStream::new(Box::new(std::io::Cursor::new(bytes.to_vec())), Default::default());
-    let mut reader = symphonia::default::get_probe()
-        .format(&Hint::new(), stream, &Default::default(), &Default::default()).ok()?.format;
-    let track = reader.default_track()?;
-    let id = track.id;
-    let rate = track.codec_params.sample_rate?;
-    if !(8000..=96000).contains(&rate) { return None }
-    let mut decoder = symphonia::default::get_codecs().make(&track.codec_params, &Default::default()).ok()?;
-    let mut wav = b"RIFF....WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
-    wav.extend(rate.to_le_bytes());
-    wav.extend((rate * 2).to_le_bytes());
-    wav.extend(b"\x02\0\x10\0data....");
-    let cap = (rate as usize * 2 * 480).min(48 * 1024 * 1024);
-    for _ in 0..100_000 {
-        let Ok(packet) = reader.next_packet() else { break };
-        if packet.track_id() != id { continue }
-        let decoded = decoder.decode(&packet).ok()?;
-        let spec = *decoded.spec();
-        let channels = spec.channels.count();
-        if spec.rate != rate || !(1..=8).contains(&channels) || decoded.capacity() > 65536 { return None }
-        let mut buffer = SampleBuffer::<i16>::new(decoded.capacity() as u64, spec);
-        buffer.copy_interleaved_ref(decoded);
-        for chunk in buffer.samples().chunks_exact(channels) {
-            let x = chunk.iter().map(|v| i32::from(*v)).sum::<i32>() / channels as i32;
-            wav.extend((x as i16).to_le_bytes());
-        }
-        if wav.len() >= cap { break }
-    }
-    let n = u32::try_from(wav.len()).ok()?;
-    if n <= 44 { return None }
-    wav[4..8].copy_from_slice(&(n - 8).to_le_bytes());
-    wav[40..44].copy_from_slice(&(n - 44).to_le_bytes());
-    Some(wav)
 }

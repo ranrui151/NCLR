@@ -7,10 +7,7 @@ NS_ASSUME_NONNULL_BEGIN
 @interface NCLRSemanticReview : NSObject
 + (UIViewController *)controllerWithHome:(NSString *)home
                                 profile:(NSString *)profile
-                               failures:(NSArray<NSString *> *)failures
-                                 accent:(UIColor *)accent
-                                 action:(void (^)(NSString *))action;
-+ (void)reloadHome:(NSString *)home profile:(NSString *)profile completion:(void (^)(NSString * _Nullable))completion;
+                               failures:(NSArray<NSString *> *)failures;
 + (BOOL)isBusyForHome:(NSString *)home;
 + (void)clearAbandonedActivities;
 @end

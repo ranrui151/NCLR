@@ -44,7 +44,6 @@ final class NCLRLauncherPageContent: NSObject {
         let model = LauncherPageModel(values: values, colors: colors, action: action)
         let host = UIHostingController(rootView: InstanceEditor(model: model))
         host.view.backgroundColor = colors["canvas"] ?? .systemBackground
-        model.presenter = host
         return host
     }
 
@@ -219,8 +218,6 @@ private struct InstanceEditor: View {
     @State private var sharedResources: Bool
     @State private var sharedKeymap: Bool
     @State private var sharedGameSettings: Bool
-    @StateObject private var gameMenu: GameMenuDraft
-    @State private var packCompatibilityMode = false
     @State private var icon: UIImage?
     @State private var photos = false
     @State private var warning = false
@@ -229,8 +226,6 @@ private struct InstanceEditor: View {
 
     init(model: LauncherPageModel) {
         self.model = model
-        _gameMenu = StateObject(wrappedValue: GameMenuDraft(
-            path: model.text("menuRoot"), skin: model.text("menuPreviewSkin"), slim: model.flag("menuPreviewSlim")))
         _name = State(initialValue: model.text("name"))
         _profile = State(initialValue: model.text("profile").isEmpty ? "native26.3" : model.text("profile"))
         _sharedResources = State(initialValue: model.flag("useSharedResources"))
@@ -245,17 +240,6 @@ private struct InstanceEditor: View {
     var body: some View {
         NavigationView {
             Form {
-                if !editing {
-                    Section {
-                        Button {
-                            model.action("importPack", [:])
-                        } label: {
-                            Label("导入整合包", systemImage: "square.and.arrow.down")
-                        }
-                        .accessibilityIdentifier("nclr.instance.importPack")
-                    }
-                }
-
                 Section {
                     HStack(spacing: 14) {
                         Group {
@@ -293,7 +277,7 @@ private struct InstanceEditor: View {
                     }
                     .pickerStyle(.menu)
                     if isFabric {
-                        Label("支持单人及多人游戏，JAR 转换效果无法预测，请谨慎使用。", systemImage: "exclamationmark.triangle.fill")
+                        Label("仅支持多人游戏，JAR 转换效果无法预测，请谨慎使用。", systemImage: "exclamationmark.triangle.fill")
                             .font(.footnote)
                             .foregroundStyle(.orange)
                     }
@@ -309,43 +293,7 @@ private struct InstanceEditor: View {
                 } footer: {
                     Text(gameSettingsSharingDescription)
                 }
-
-                Section {
-                    NavigationLink {
-                        GameMenuSettings(draft: gameMenu, presenter: model.presenter, instance: profile)
-                    } label: {
-                        HStack {
-                            Label("游戏菜单", systemImage: "rectangle.on.rectangle")
-                            Spacer()
-                            Text(gameMenu.name).foregroundStyle(.secondary).lineLimit(1)
-                        }
-                    }
-                    .accessibilityIdentifier("nclr.instance.gameMenu")
-                } footer: {
-                    Text(gameMenu.changed ? "请先保存实例，再导出整合包。" : "自定义这个实例的游戏主界面和暂停界面。")
-                }
-
-                if editing {
-                    Section {
-                        Toggle("兼容模式", isOn: $packCompatibilityMode)
-                            .accessibilityIdentifier("nclr.instance.packCompatibilityMode")
-                        Button {
-                            model.action("exportPack", ["compatibilityMode": packCompatibilityMode])
-                        } label: {
-                            Label("导出整合包", systemImage: "square.and.arrow.up")
-                        }
-                        .disabled(gameMenu.busy || gameMenu.changed)
-                        .accessibilityIdentifier("nclr.instance.exportPack")
-                    } header: {
-                        Text("整合包")
-                    } footer: {
-                        Text(packCompatibilityMode
-                             ? "跳过模组兼容性检查，部分模组可能无法运行。"
-                             : "导出已保存的模组、资源包、光影和配置，不含存档。")
-                    }
-                }
             }
-            .onAppear { gameMenu.load() }
             .navigationTitle(editing ? "编辑实例" : "添加实例")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -357,7 +305,7 @@ private struct InstanceEditor: View {
                         if isFabric && (!editing || profile != model.text("profile")) { warning = true }
                         else { save() }
                     }
-                    .disabled(gameMenu.busy || loadingIcon || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(loadingIcon || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
             .sheet(isPresented: $photos) {
@@ -386,7 +334,7 @@ private struct InstanceEditor: View {
                 Button("取消", role: .cancel) {}
                 Button(editing ? "继续保存" : "继续创建") { save() }
             } message: {
-                Text("Fabric 实例支持单人及多人游戏。Fabric JAR 转换效果无法预测，请谨慎使用。")
+                Text("Fabric 实例仅支持多人游戏。Fabric JAR 转换效果无法预测，请谨慎使用。")
             }
         }
         .navigationViewStyle(.stack)
@@ -399,7 +347,6 @@ private struct InstanceEditor: View {
             "useSharedResources": sharedResources,
             "useSharedKeymap": sharedKeymap,
             "useSharedGameSettings": sharedGameSettings,
-            "menu": gameMenu.change,
             "icon": icon as Any,
         ])
     }
@@ -544,8 +491,6 @@ private struct LauncherRow: Identifiable {
     let index: Int
     let current: Bool
     let enabled: Bool
-    let converted: Bool
-    let stateReport: Bool
     let warning: Bool
     let icon: UIImage?
     let canEdit: Bool
@@ -561,8 +506,6 @@ private struct LauncherRow: Identifiable {
         index = record["index"] as? Int ?? 0
         current = record["current"] as? Bool ?? false
         enabled = record["enabled"] as? Bool ?? false
-        converted = record["converted"] as? Bool ?? false
-        stateReport = record["stateReport"] as? Bool ?? false
         warning = record["warning"] as? Bool ?? false
         icon = record["icon"] as? UIImage
         canEdit = record["canEdit"] as? Bool ?? false
@@ -1165,44 +1108,12 @@ private struct VirtualCursorOptions: View {
 }
 
 
-// The current mod occupies one slot, even when it is the only item in the queue.
-private struct WasmActivity: View {
-    let completed: CGFloat
-    let step: CGFloat
-    @State private var advancing = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        GeometryReader { proxy in
-            let slot = proxy.size.width * step
-            let marker = min(slot, max(3, slot * 0.28))
-            Capsule()
-                .fill(Color.mint.opacity(0.65))
-                .frame(width: marker, height: 4)
-                .frame(maxHeight: .infinity)
-                .offset(x: (slot - marker) * (reduceMotion ? 0.5 : (advancing ? 1 : 0)))
-                .animation(reduceMotion ? nil : .easeInOut(duration: 1.1).repeatForever(autoreverses: true),
-                           value: advancing)
-                .offset(x: proxy.size.width * completed)
-        }
-        .onAppear { advancing = true }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-}
-
 private struct LauncherPage: View {
     let page: String
     @ObservedObject var model: LauncherPageModel
     @State private var showingModelSettings = false
     @State private var modelTitle = FabricModelSettings().title
     @State private var selectingMods = false
-    @AppStorage("nclr.shader.clearNextLaunch") private var clearShaderCache = false
-    @AppStorage("nclr.shader.metal") private var metalArchive = true
-    @AppStorage("nclr.shader.volume") private var volumeOptimization = true
-    @AppStorage("nclr.shader.ir") private var shaderIR = true
-    @AppStorage("nclr.mods.native.expanded") private var nativeExpanded = true
-    @AppStorage("nclr.mods.converted.expanded") private var convertedExpanded = true
     @State private var selectedModIDs: Set<String> = []
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -1324,28 +1235,17 @@ private struct LauncherPage: View {
                     HomePlayer(model: model, player: player, size: size)
                 }
                 VStack(alignment: .trailing, spacing: 8) {
-                    HStack(alignment: .top, spacing: 8) {
-                        VStack(spacing: 8) {
-                            HStack(spacing: 8) {
-                                stat("已启用模组", "puzzlepiece.fill", "modCount", 2, compactStats)
-                                stat("游戏实例", "square.stack.3d.up.fill", "versionCount", 1, compactStats)
-                            }
-                            HStack(spacing: 8) {
-                                stat("光影包", "sun.max.fill", "shaderCount", 3, compactStats)
-                                stat("资源包", "shippingbox.fill", "packCount", 4, compactStats)
-                            }
+                    VStack(spacing: 8) {
+                        HStack(spacing: 8) {
+                            stat("已启用模组", "puzzlepiece.fill", "modCount", 2, compactStats)
+                            stat("游戏实例", "square.stack.3d.up.fill", "versionCount", 1, compactStats)
                         }
-                        .frame(width: cardWidth * 2 + 8)
-                        if !model.flag("appearancePreview") {
-                            HomeNoticeButton(store: .shared)
-                                .frame(height: compactStats ? 46 : 56)
-                        } else {
-                            Color.clear.frame(width: 44, height: 44)
+                        HStack(spacing: 8) {
+                            stat("光影包", "sun.max.fill", "shaderCount", 3, compactStats)
+                            stat("资源包", "shippingbox.fill", "packCount", 4, compactStats)
                         }
                     }
-                    // Keep the lower controls inside the safe area. The bell occupies
-                    // the free corner beside the first row, above the camera cutout.
-                    .padding(.trailing, min(edge, 14) - trailing)
+                    .frame(width: cardWidth * 2 + 8)
                     Spacer(minLength: 0)
                     if model.flag("progressVisible") || !model.text("status").isEmpty {
                         statusBar
@@ -1472,14 +1372,8 @@ private struct LauncherPage: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(model.text("status")).font(.caption.weight(.medium)).lineLimit(2)
                 if model.flag("progressVisible") {
-                    let progress = min(1, max(0, model.values["progress"] as? Float ?? 0))
-                    ProgressView(value: progress)
+                    ProgressView(value: min(1, max(0, model.values["progress"] as? Float ?? 0)))
                         .tint(.mint)
-                        .overlay {
-                            if let step = model.values["wasmStep"] as? Float, step > 0 {
-                                WasmActivity(completed: CGFloat(progress), step: CGFloat(step))
-                            }
-                        }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1648,48 +1542,12 @@ private struct LauncherPage: View {
                         .padding(.vertical, 18)
                 }
             }
-            if page == "mods" {
-                ForEach(model.rows.filter { $0.stateReport }) { row in
-                    card {
-                        if selectingMods { selectableMod(row) } else { resourceControls(row) }
-                    }
-                }
-                modGroup("原生 HMOD", converted: false, expanded: $nativeExpanded)
-                modGroup("JAR 自动转换", converted: true, expanded: $convertedExpanded)
-            } else {
-                ForEach(model.rows) { row in card { resourceControls(row) } }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func modGroup(_ name: String, converted: Bool, expanded: Binding<Bool>) -> some View {
-        let rows = model.rows.filter { !$0.stateReport && $0.converted == converted }
-        if !rows.isEmpty {
-            HStack(spacing: 8) {
-                Button {
-                    withAnimation { expanded.wrappedValue.toggle() }
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: expanded.wrappedValue ? "chevron.down" : "chevron.right")
-                            .frame(width: 16)
-                        text(name, 15, .semibold, "title")
-                        text(String(rows.count), 13, .regular, "detail")
-                        Spacer(minLength: 0)
-                    }.frame(minHeight: 44).contentShape(Rectangle())
-                }
-                .accessibilityValue(expanded.wrappedValue ? "已展开" : "已折叠")
-                .accessibilityIdentifier(converted ? "nclr.mods.jar" : "nclr.mods.native")
-                if converted && !selectingMods {
-                    Button { model.action("reloadJars", [:]) } label: {
-                        Label("重载 JAR", systemImage: "arrow.clockwise").frame(minHeight: 44)
-                    }.accessibilityIdentifier("nclr.mods.reloadJars")
-                }
-            }.buttonStyle(.plain).foregroundColor(model.color("accent")).padding(.horizontal, 8)
-            if expanded.wrappedValue {
-                ForEach(rows) { row in
-                    card {
-                        if selectingMods { selectableMod(row) } else { resourceControls(row) }
+            ForEach(model.rows) { row in
+                card {
+                    if selectingMods {
+                        selectableMod(row)
+                    } else {
+                        resourceControls(row)
                     }
                 }
             }
@@ -1850,18 +1708,6 @@ private struct LauncherPage: View {
         (model.values["opacityControls"] as? [[String: Any]] ?? []).compactMap(SceneOpacityControl.init)
     }
 
-    private var shaderCacheSettings: some View {
-        settingsCard(spacing: 8) {
-            eyebrow("光影与渲染 · 所有实例")
-            Toggle("Metal 管线缓存", isOn: $metalArchive)
-            Toggle("光影编译磁盘缓存", isOn: $shaderIR)
-            Toggle("减少体积光照纹理复制", isOn: $volumeOptimization)
-            Divider()
-            Toggle("下次启动游戏时清理光影缓存", isOn: $clearShaderCache)
-            text("下次启动游戏生效。清理只执行一次，保留光影包、画质设置和存档。首次重新编译会更久。", 11, .regular, "subdued")
-        }
-    }
-
     private var settings: some View {
         Group {
             text("设置", 28, .bold, "title").accessibilityAddTraits(.isHeader)
@@ -1897,7 +1743,6 @@ private struct LauncherPage: View {
             .sheet(isPresented: $showingModelSettings, onDismiss: { modelTitle = FabricModelSettings().title }) {
                 FabricModelSettingsPage()
             }
-            shaderCacheSettings
             settingsCard(spacing: 7) {
                 eyebrow("资源下载")
                 control("source", height: 44)
@@ -2138,7 +1983,7 @@ private struct HomeGlass: ViewModifier {
     }
 }
 
-extension View {
+private extension View {
     func homeGlass(radius: CGFloat, primary: Bool = false, interactive: Bool = true) -> some View {
         modifier(HomeGlass(radius: radius, primary: primary, interactive: interactive))
     }

@@ -14,9 +14,6 @@ use std::{
     io::Read,
 };
 
-#[path = "inheritance.rs"]
-pub(super) mod inheritance;
-
 pub(crate) const LIGHTS: &str = "nclr-fabric-lights.json";
 
 pub fn item_lights(root: &std::path::Path) -> BTreeMap<String, Option<(u8, bool)>> {
@@ -70,7 +67,6 @@ pub(super) struct Candidate {
     pub key: String,
     pub source: String,
     pub gained: [usize; 6],
-    pub sample: serde_json::Value,
 }
 
 fn known(row: &Row) -> [bool; 6] {
@@ -104,7 +100,7 @@ pub(super) fn invariant(result: &Behavior, wire: &Domains, key: &str) -> bool {
     })
 }
 
-pub(super) fn candidate(id: &str, base: &Behavior, other: &Behavior) -> Option<Candidate> {
+fn candidate(id: &str, base: &Behavior, other: &Behavior) -> Option<Candidate> {
     if base.incomplete
         || other.incomplete
         || base.rows.len() != other.rows.len()
@@ -144,15 +140,7 @@ pub(super) fn candidate(id: &str, base: &Behavior, other: &Behavior) -> Option<C
     let key = format!("{id}@{:x}#behavior", hash.finalize());
     Some(Candidate {
         key,
-        source: other.source.clone(),
-        sample: serde_json::json!({
-            "registration":base.source,
-            "examples":other.rows.iter().take(3).map(|(s,row)|serde_json::json!({
-                "state":s,"collision":row.collision.as_ref().map(|b|b.iter().take(4).collect::<Vec<_>>()),
-                "outline":row.outline.as_ref().map(|b|b.iter().take(4).collect::<Vec<_>>()),
-                "light":row.light
-            })).collect::<Vec<_>>()
-        }),
+        source: base.source.clone(),
         gained,
     })
 }
@@ -503,7 +491,7 @@ pub(super) fn scan_jar(
                 || seen.contains(&name)
                 || !runtime::binary_name(&name.replace('/', "."))
                 || size == 0
-                || size > (*supplement).min(512 * 1024)
+                || size > (*supplement).min(256 * 1024)
             {
                 continue;
             }

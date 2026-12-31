@@ -258,24 +258,7 @@ fn resolve_tables(
         normalize_direct(&mut tables, local, &mut map.counts)?;
         if let Some(blocks) = tables.get(BLOCKS) {
             let start = FabricRegistry::Block.bases().1 as usize;
-            catalog
-                .layout
-                .verify(&blocks.names[start..], &mut map.counts)
-                .map_err(invalid)?;
-        }
-    } else {
-        catalog.layout.verify_prefix(&mut map.counts).map_err(invalid)?;
-        if let Some(blocks) = tables.get(BLOCKS) {
-            let names: Vec<String> = blocks
-                .names
-                .iter()
-                .filter(|name| !name.starts_with("minecraft:"))
-                .cloned()
-                .collect();
-            catalog.layout.verify_names(&names).map_err(invalid)?;
-        }
-        if let Some((first, states)) = catalog.layout.state_table() {
-            map.states = Some((first, states));
+            catalog.layout.verify(&blocks.names[start..], &mut map.counts).map_err(invalid)?;
         }
     }
     let mut seen_states = HashSet::new();
@@ -312,9 +295,7 @@ fn resolve_tables(
                 // The server orders blocks by registry ID. Each contributes
                 // a complete run of state IDs, in Java property order.
                 let states = catalog.blocks.get(entry).ok_or_else(|| {
-                    if let Some(reason) = catalog.unresolved.get(entry) {
-                        invalid(format!("方块 {entry} 无法映射，{reason}。请在模组转换中应用该方块的 AI 状态布局，并核对客户端与服务器的模组版本和配置"))
-                    } else if catalog.namespaces.contains(ns) {
+                    if catalog.namespaces.contains(ns) {
                         invalid(format!("已加载 {ns}，但未能从资源解析方块 {entry} 的状态"))
                     } else {
                         invalid(format!("缺少方块 {entry}，请核对已启用的 JAR"))
@@ -334,14 +315,9 @@ fn resolve_tables(
                 {
                     return Err(invalid(format!("方块 {entry} 的本地状态映射无效")));
                 }
-                let target = &mut map
-                    .states
-                    .get_or_insert_with(|| (catalog.vanilla_states, Vec::new()))
-                    .1;
-                catalog
-                    .layout
-                    .append(entry, states, target)
-                    .map_err(invalid)?;
+                let target = &mut map.states
+                    .get_or_insert_with(|| (catalog.vanilla_states, Vec::new())).1;
+                catalog.layout.append(entry, states, target).map_err(invalid)?;
             } else if key == ITEMS {
                 if !catalog.items.contains(entry) && ids.and_then(|i| i.id(entry)).is_none() {
                     return Err(invalid(format!(
@@ -444,9 +420,7 @@ impl Handshake {
 
     pub(crate) fn direct_counts(&self) -> Option<FabricCounts> {
         match &self.registry {
-            RegistrySync::Verified(mapping) if self.direct.is_some() => {
-                Some(mapping.counts.clone())
-            }
+            RegistrySync::Verified(mapping) if self.direct.is_some() => Some(mapping.counts.clone()),
             _ => None,
         }
     }
@@ -518,10 +492,7 @@ impl Handshake {
         if self.catalog.is_none() {
             self.catalog = Some(match std::fs::read(root.join(Catalog::FILE)) {
                 Ok(bytes) => {
-                    let catalog: Catalog = serde_json::from_slice(&bytes)
-                        .map_err(|_| invalid("本地 JAR 清单损坏，请重启并重新生成资源"))?;
-                    catalog.check_states().map_err(invalid)?;
-                    catalog
+                    serde_json::from_slice(&bytes).map_err(|_| invalid("本地 JAR 清单损坏"))?
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Catalog::default(),
                 Err(e) => return Err(invalid(e)),
@@ -641,98 +612,58 @@ mod tests {
     #[test]
     #[ignore = "requires NCLR_CAPTURE_HOME, NCLR_CAPTURE and NCLR_REGISTRIES"]
     fn replay_direct_state_capture() {
-        use super::super::{Layouts, runtime, semantic};
+        use super::super::{Layouts, StateOrders, runtime, semantic};
         use horizon_mod_package::mod_list::JavaProfile;
         use std::{env, fs, path::PathBuf};
 
-        if env::var_os("NCLR_CHECK_SHAPES").is_some() {
-            struct ReplayLog;
-            impl log::Log for ReplayLog {
-                fn enabled(&self, _: &log::Metadata<'_>) -> bool {
-                    true
-                }
-                fn flush(&self) {}
-                fn log(&self, record: &log::Record<'_>) {
-                    if record.target().contains("fabric_items") {
-                        eprintln!("{} {}", record.level(), record.args());
-                    }
-                }
-            }
-            if log::set_logger(&ReplayLog).is_ok() {
-                log::set_max_level(log::LevelFilter::Info);
-            }
-        }
         let file = |name| PathBuf::from(env::var_os(name).unwrap());
         let home = file("NCLR_CAPTURE_HOME");
         let capture = file("NCLR_CAPTURE");
         let local = Builtin::load(&file("NCLR_REGISTRIES")).unwrap();
         let profile = JavaProfile::V1_21_1;
-        let _selected = semantic::FixtureProfile::select(profile);
         let mods = semantic::load_fixture(&profile.directory(&home), profile);
-        let resources = env::var_os("NCLR_CAPTURE_BASE")
-            .map(PathBuf::from)
+        let resources = env::var_os("NCLR_CAPTURE_BASE").map(PathBuf::from)
             .unwrap_or_else(|| file("NCLR_REGISTRIES").parent().unwrap().to_owned());
         let layouts = Layouts::read_for_base(&mods, profile, &resources).unwrap();
-        let (catalog, models) =
-            crate::mod_content::fabric_plan_for_test(&resources, &mods, &layouts).unwrap();
-        eprintln!(
-            "Production plan: {} blocks, {} unresolved, {} local model rows",
-            catalog.blocks.len(),
-            catalog.unresolved.len(),
-            models.len()
-        );
-        assert!(!catalog.blocks.is_empty() && catalog.blocks.values().all(|ids| !ids.is_empty()));
-        if env::var_os("NCLR_CHECK_SHAPES").is_some() {
-            for (name, ids) in &catalog.blocks {
-                let block = layouts
-                    .block(name)
-                    .expect("block missing from production layouts");
-                let shapes = &block.collision_shapes.as_ref().unwrap().0;
-                let distinct = shapes
-                    .values
-                    .values()
-                    .chain(shapes.default.iter().filter(|_| shapes.values.is_empty()))
-                    .map(|boxes| serde_json::to_string(boxes).unwrap())
-                    .collect::<std::collections::BTreeSet<_>>();
-                let summary = &layouts.behavior.summaries[name];
-                assert!(!distinct.is_empty());
-                eprintln!(
-                    "SHAPE {name} {} {} {:?} {}",
-                    ids.len(),
-                    distinct.len(),
-                    summary.known,
-                    distinct.first().unwrap()
-                );
-            }
-        }
-        let tmp = env::temp_dir().join(format!("nclr-plan-{}", std::process::id()));
-        fs::create_dir(&tmp).unwrap();
-        let file = tmp.join(Catalog::FILE);
-        fs::write(&file, serde_json::to_vec(&catalog).unwrap()).unwrap();
-        assert!(Catalog::cache_valid(&tmp, &mods));
-        let mut handshake = Handshake::default();
-        let catalog = handshake.catalog(&tmp).unwrap();
-        let mut broken = serde_json::to_value(&catalog).unwrap();
-        *broken["blocks"]
-            .as_object_mut()
-            .unwrap()
-            .values_mut()
-            .next()
-            .unwrap() = serde_json::json!([]);
-        fs::write(&file, broken.to_string()).unwrap();
-        assert!(!Catalog::cache_valid(&tmp, &mods));
-        assert!(Handshake::default().catalog(&tmp).is_err());
-        fs::remove_file(&file).unwrap();
-        fs::remove_dir(&tmp).unwrap();
-        let bytes = fs::read(capture.join("mod.bin")).unwrap();
-        if env::var_os("NCLR_EXPECT_LOCAL").is_some() {
-            assert!(!layouts.has_report());
-        }
+        assert!(layouts.has_report());
         let vanilla = fs::read_to_string(capture.join("van-rows.tsv")).unwrap();
         let vanilla: Vec<_> = vanilla.lines().collect();
-        let (wire_prefix, _) = FabricRegistry::State.bases();
+        let (wire_prefix, pinned_prefix) = FabricRegistry::State.bases();
         assert_eq!(vanilla.len(), wire_prefix as usize);
-        let mapping = resolve_tables(&bytes, &local, catalog, true).unwrap();
+        let mut catalog = Catalog::new(&mods, pinned_prefix as u32);
+        let mut orders = StateOrders::default();
+        layouts.apply(&mut catalog, &mut orders);
+        let mut models = Vec::new();
+        for block in mods.iter().flat_map(|m| &m.content.blocks) {
+            let block = layouts.block(&block.id).unwrap_or(block);
+            let mut rows = vec![vec![]];
+            for (k, property) in &block.state_properties {
+                rows = rows
+                    .into_iter()
+                    .flat_map(|row| {
+                        property.values().into_iter().map(move |v| {
+                            let mut next = row.clone();
+                            next.push((k.clone(), v.to_owned()));
+                            next
+                        })
+                    })
+                    .collect();
+            }
+            let start = catalog.vanilla_states + models.len() as u32;
+            let ids = orders.wire_ids_for(
+                &block.id,
+                &block.state_properties,
+                start,
+                rows.iter().map(Vec::as_slice),
+            );
+            catalog
+                .blocks
+                .insert(block.id.clone(), ids.unwrap_or_default());
+            models.extend(rows.into_iter().map(|r| (&block.id, r)));
+        }
+        let catalog: Catalog = serde_json::from_slice(&serde_json::to_vec(&catalog).unwrap()).unwrap();
+        let bytes = fs::read(capture.join("mod.bin")).unwrap();
+        let mapping = resolve_tables(&bytes, &local, &catalog, true).unwrap();
         let (start, ids) = mapping.states.unwrap();
         let layout = serde_json::to_value(&catalog.layout).unwrap();
         let prefix = layout["vanilla"].as_array().unwrap();
@@ -757,7 +688,7 @@ mod tests {
                 }
             } else {
                 let (id, values) = &models[(ids[i - prefix.len()] - start) as usize];
-                assert_eq!(block, id);
+                assert_eq!(block, *id);
                 for (k, v) in values {
                     assert!(
                         props.split(',').any(|p| p == format!("{k}={v}")),
@@ -766,10 +697,7 @@ mod tests {
                 }
             }
         }
-        let mut session = runtime::Programs::read(&mods).connect(&mapping.tables);
-        if env::var_os("NCLR_CHECK_SURFACES").is_some() {
-            runtime::surface_tests::check_negotiated(&mut session, &resources);
-        }
+        let session = runtime::Programs::read(&mods).connect(&mapping.tables);
         let menus = session.menu_ids().count();
         eprintln!(
             "{} tables, {} vanilla and {} mod states, {menus} negotiated menus",
@@ -1015,42 +943,6 @@ mod tests {
         assert_eq!(r.varint().unwrap(), 57);
         assert_eq!(r.varint().unwrap(), 300);
         assert_eq!(r.remaining(), 0);
-        // After registry sync the held slot and placement must still travel
-        // in order, with the 767 face, cursor and sequence encoding intact.
-        session.send(play::Serverbound::SetCarriedItem(play::SetCarriedItem {
-            slot: 2,
-        }));
-        session.send(play::Serverbound::UseItemOn(play::UseItemOn {
-            hand: 0,
-            pos: [0, 64, 0],
-            face: 1,
-            cursor: [0.25, 1.0, 0.75],
-            inside: false,
-            world_border: false,
-            sequence: 300,
-        }));
-        let (id, packet) = rx.recv().unwrap();
-        assert_eq!(
-            Some(id),
-            version.serverbound_id(State::Play, ids::serverbound::SET_CARRIED_ITEM)
-        );
-        assert_eq!(packet.as_slice(), &[0, 2]);
-        let (id, packet) = rx.recv().unwrap();
-        assert_eq!(
-            Some(id),
-            version.serverbound_id(State::Play, ids::serverbound::USE_ITEM_ON)
-        );
-        let mut r = Reader::new(&packet);
-        assert_eq!(r.varint().unwrap(), 0);
-        assert_eq!(r.i64().unwrap(), 64);
-        assert_eq!(r.varint().unwrap(), 1);
-        assert_eq!(
-            [r.f32().unwrap(), r.f32().unwrap(), r.f32().unwrap()],
-            [0.25, 1.0, 0.75]
-        );
-        assert!(!r.bool().unwrap());
-        assert_eq!(r.varint().unwrap(), 300);
-        assert_eq!(r.remaining(), 0);
         session.disconnect();
         mod_list::set_java_native_profile(None);
     }
@@ -1097,13 +989,7 @@ mod tests {
             let (wire, pinned) = FabricRegistry::for_key(key).unwrap().bases();
             let mut names: Vec<_> = wire_paths(key)
                 .unwrap()
-                .map(|p| {
-                    if p.contains(':') {
-                        p.to_owned()
-                    } else {
-                        format!("minecraft:{p}")
-                    }
-                })
+                .map(|p| if p.contains(':') { p.to_owned() } else { format!("minecraft:{p}") })
                 .collect();
             assert_eq!(names.len(), wire as usize);
             names.extend(["demo:second".to_owned(), "demo:first".to_owned()]);
@@ -1322,107 +1208,6 @@ mod tests {
                 assert!(resolve(&wire, &local, &catalog).is_err());
             }
         }
-    }
-
-    #[test]
-    fn non_direct_26_3_declaration_maps_vanilla_and_mod_states_from_zero() {
-        use super::super::{Layouts, StateOrders};
-        use horizon_mod_package::mod_list::JavaProfile;
-        let vanilla = super::super::layouts::VanillaStates::from_facts(
-            br#"{"states":[
-                ["minecraft:air",false,false,"",{"id":"minecraft:air"}],
-                ["minecraft:stone",false,false,"",{"properties":{"powered":"true"},"id":"minecraft:stone"}],
-                ["minecraft:stone",false,false,"",{"properties":{"powered":"false"},"id":"minecraft:stone"}]
-            ],"defaults":{}}"#,
-        )
-        .unwrap();
-        let input = br#"{"schema":1,"protocol":777,"blocks":{"minecraft:stone":{"add":{"wet":["true","false"]}}}}"#;
-        let (id, package) =
-            super::super::state_decl::package_declaration(input, JavaProfile::V26_3).unwrap();
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join(format!("{id}.hmod"));
-        std::fs::write(&path, package).unwrap();
-        let manifest = horizon_mod_package::Package::read(&path).unwrap().manifest;
-        let decl_content = horizon_mod_package::Content::read(&path, &manifest).unwrap();
-        let mod_path = temp.path().join("demo.hmod");
-        {
-            use std::io::Write;
-            let mut zip = zip::ZipWriter::new(std::fs::File::create(&mod_path).unwrap());
-            let opts = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Deflated);
-            zip.start_file("horizon-mod.toml", opts).unwrap();
-            zip.write_all(
-                br#"id = "demo"
-name = "Demo (Fabric JAR)"
-version = "1.0.0"
-description = "Imported from a Fabric JAR for Java Native Server"
-api = "0.2"
-side = "both"
-capabilities = ["registries"]
-"#,
-            )
-            .unwrap();
-            zip.start_file("assets/demo/blockstates/pipe.json", opts).unwrap();
-            zip.write_all(
-                br#"{"variants":{"mode=a":{"model":"demo:block/pipe"},"mode=b":{"model":"demo:block/pipe"}}}"#,
-            )
-            .unwrap();
-            zip.finish().unwrap();
-        }
-        let manifest = horizon_mod_package::Package::read(&mod_path).unwrap().manifest;
-        let mut content = horizon_mod_package::Content::read(&mod_path, &manifest).unwrap();
-        super::super::assets::prepare_assets(&mut content).unwrap();
-        assert_eq!(content.blocks.len(), 1);
-        let mods = [
-            crate::mod_content::ContentMod {
-                id: "demo".into(),
-                content,
-                jars: Vec::new(),
-            },
-            crate::mod_content::ContentMod {
-                id,
-                content: decl_content,
-                jars: Vec::new(),
-            },
-        ];
-        let layouts =
-            Layouts::read_for_with_vanilla(&mods, JavaProfile::V26_3, Some(&vanilla)).unwrap();
-        let mut catalog = Catalog {
-            namespaces: ["demo"].map(str::to_owned).into(),
-            blocks: [("demo:pipe".to_owned(), vec![5, 6])].into(),
-            vanilla_states: 3,
-            ..Catalog::default()
-        };
-        let mut orders = StateOrders::default();
-        layouts.apply(&mut catalog, &mut orders);
-
-        let mut w = Writer::new();
-        w.varint(1);
-        w.string("");
-        w.varint(3);
-        table(&mut w, "item", &[("", &[(0, "air")])]);
-        table(
-            &mut w,
-            "block",
-            &[
-                ("", &[(0, "air"), (1, "stone")]),
-                ("demo", &[(2, "pipe")]),
-            ],
-        );
-        table(&mut w, "data_component_type", &[("", &[(0, "test")])]);
-        let mut local = Builtin::default();
-        local
-            .registries
-            .insert(ITEMS.into(), Ids::from_names(vec!["minecraft:air".into()]));
-        local.registries.insert(
-            BLOCKS.into(),
-            Ids::from_names(vec!["minecraft:air".into(), "minecraft:stone".into()]),
-        );
-        local
-            .registries
-            .insert(COMPONENTS.into(), Ids::from_names(vec!["minecraft:test".into()]));
-        let mapping = resolve_tables(&w.data, &local, &catalog, false).unwrap();
-        assert_eq!(mapping.states, Some((0, vec![0, 1, 1, 2, 2, 5, 6])));
     }
 
     #[test]

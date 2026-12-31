@@ -1,10 +1,10 @@
-//! The report and game validate the same typed choices and ordered property
-//! domains. Only the engine binds model rows and computes registry ordinals.
+//! The report and the game use the same local proof. Model output is a
+//! choice among local proofs. It can never specify a channel, slot,
+//! packet, registry ordinal, class, arbitrary text, asset path or program.
 use super::{mod_protocol, runtime};
 use crate::mod_content::{self, ContentMod};
 use horizon_mod_package::{
     Content, Package,
-    content::Block,
     mod_list::{self, JavaProfile, ModList},
 };
 use hzr_export_models::semantic::{Analysis, Menu, Scalar, Scan};
@@ -20,7 +20,7 @@ use std::{
 };
 
 pub(super) const ORIGIN: &str = "/nclr/fabric_source.json";
-const ABI: &str = "nclr-static-10/ui-ir-3/block-ir-4/content-ir-1/layout-3";
+const ABI: &str = "nclr-static-7/ui-ir-3/block-ir-1/content-ir-1";
 const STORE: &str = "semantic";
 const DECISIONS: &str = "choices.json";
 const MAX_CHOICES: usize = 2048;
@@ -81,11 +81,6 @@ enum Choice {
     },
     Background {
         index: usize,
-    },
-    StateLayout {
-        block: String,
-        properties: BTreeMap<String, Vec<String>>,
-        basis: Vec<String>,
     },
 }
 
@@ -358,7 +353,7 @@ impl Plan {
         out
     }
     fn accept(&mut self, kind: &str, choice: &Choice) -> bool {
-        match choice.clone() {
+        match *choice {
             Choice::Options { role }
                 if kind == "options"
                     && self.menu.form.as_ref().is_some_and(|f| f.option.is_some()) =>
@@ -514,38 +509,15 @@ fn identity(
             return Err("重复模组 ID".into());
         }
     }
-    let mut settings = Vec::new();
-    if let Some(folder) = mods
-        .iter()
-        .find(|m| m.content.jar_profile)
-        .and_then(|m| m.content.source().parent())
-    {
-        if let Some(marker) = read_limited(&storage(folder)?.join("reload-generation"), 64) {
-            settings.push((
-                "reload-generation".to_owned(),
-                format!("{:x}", Sha256::digest(marker)),
-            ));
-        }
-        for path in super::local_states::config_files(folder) {
-            settings.push((
-                path.strip_prefix(folder.parent().and_then(Path::parent).unwrap_or(folder))
-                    .unwrap_or(&path)
-                    .to_string_lossy()
-                    .to_string(),
-                digest(&path)?,
-            ));
-        }
-    }
-    let bytes = serde_json::to_vec(&(ABI, profile.version(), &items, settings))
-        .map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_vec(&(ABI, profile.version(), &items)).map_err(|e| e.to_string())?;
     Ok((format!("{:x}", Sha256::digest(bytes)), items))
 }
 
 // Only process-local immutable proofs may be reused. Never deserialize a
 // plan from Files or the model. Per-generation decisions are revalidated.
 type Cache = BTreeMap<(String, String), Arc<Analysis>>;
-static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
 fn analyze(m: &ContentMod, namespace: &str, fingerprint: &str) -> Result<Arc<Analysis>, String> {
+    static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
     let key = (fingerprint.to_owned(), namespace.to_owned());
     if !fingerprint.is_empty()
@@ -601,52 +573,6 @@ fn analyze(m: &ContentMod, namespace: &str, fingerprint: &str) -> Result<Arc<Ana
 struct Store {
     generation: String,
     entries: BTreeMap<String, Choice>,
-    #[serde(default)]
-    layouts: BTreeMap<String, LayoutOrigin>,
-}
-
-const LAYOUT_PROMPT: &str = "layout-3";
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LayoutOrigin {
-    model: String,
-    prompt: String,
-    key: String,
-}
-
-impl LayoutOrigin {
-    // The inspection envelope is added after generating the block evidence.
-    // The generation already includes all enabled JARs and config digests.
-    fn new(
-        generation: &str,
-        input: &str,
-        model: &str,
-        prompt: &str,
-        choice: &Choice,
-    ) -> Option<Self> {
-        if prompt != LAYOUT_PROMPT
-            || model.trim().is_empty()
-            || model.len() > 512
-            || model.chars().any(char::is_control)
-        {
-            return None;
-        }
-        let mut evidence = serde_json::from_str::<Value>(input).ok()?;
-        evidence.as_object_mut()?.remove("generation");
-        evidence.as_object_mut()?.remove("jar_sha256");
-        let bytes = serde_json::to_vec(&(generation, model, prompt, evidence, choice)).ok()?;
-        Some(Self {
-            model: model.into(),
-            prompt: prompt.into(),
-            key: format!("{:x}", Sha256::digest(bytes)),
-        })
-    }
-
-    fn matches(&self, generation: &str, input: &str, choice: &Choice) -> bool {
-        Self::new(generation, input, &self.model, &self.prompt, choice)
-            .is_some_and(|origin| origin.key == self.key)
-            && valid_state_layout(choice, input)
-    }
 }
 fn storage(folder: &Path) -> Result<std::path::PathBuf, String> {
     let dir = folder.join(STORE);
@@ -661,14 +587,13 @@ impl Store {
     fn read(folder: &Path, generation: &str) -> Self {
         let found = storage(folder)
             .ok()
-            .and_then(|dir| read_limited(&dir.join(DECISIONS), 4 * 1024 * 1024))
+            .and_then(|dir| read_limited(&dir.join(DECISIONS), 1024 * 1024))
             .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok());
         found
             .filter(|s| s.generation == generation && s.entries.len() <= MAX_CHOICES)
             .unwrap_or_else(|| Self {
                 generation: generation.to_owned(),
                 entries: Default::default(),
-                layouts: Default::default(),
             })
     }
     fn write(&self, folder: &Path) -> Result<(), String> {
@@ -688,9 +613,6 @@ impl Store {
         let file = fs::File::create_new(&tmp).map_err(|e| e.to_string())?;
         let write = || -> Result<(), String> {
             serde_json::to_writer(&file, self).map_err(|e| e.to_string())?;
-            if file.metadata().map_err(|e| e.to_string())?.len() > 4 * 1024 * 1024 {
-                return Err("已达到辅助转换缓存大小限制".into());
-            }
             file.sync_all().map_err(|e| e.to_string())?;
             fs::rename(&tmp, dir.join(DECISIONS)).map_err(|e| e.to_string())
         };
@@ -778,280 +700,10 @@ pub(super) fn visual_choices(mods: &[ContentMod], profile: JavaProfile) -> BTree
         .collect()
 }
 
-// A state report or reimport can keep the file size and modification time.
-// Include the actual enabled content in the generated resource root identity.
-pub(crate) fn catalog_stamp(mods: &[ContentMod]) -> Result<String, String> {
-    let mut hash = Sha256::new();
-    for m in mods.iter().filter(|m| m.content.jar_profile) {
-        hash.update(digest(m.content.source())?);
-    }
-    if let Some(profile) = mod_list::java_native_profile() {
-        let (generation, _) = identity(mods, profile)?;
-        hash.update(&generation);
-        let choices = StateChoices::load(mods, profile);
-        hash.update(serde_json::to_vec(&choices.0).map_err(|e| e.to_string())?);
-    }
-    Ok(format!("fabric-state-catalog-v2:{:x}", hash.finalize()))
-}
-
-#[derive(Default)]
-pub(super) struct StateChoices(Store);
-impl StateChoices {
-    pub(super) fn load(mods: &[ContentMod], profile: JavaProfile) -> Self {
-        let Some(folder) = mods
-            .iter()
-            .find(|m| m.content.jar_profile)
-            .and_then(|m| m.content.source().parent())
-        else {
-            return Self::default();
-        };
-        if !folder.join(STORE).join(DECISIONS).is_file() {
-            return Self::default();
-        }
-        let Ok((generation, _)) = identity(mods, profile) else {
-            return Self::default();
-        };
-        let mut store = Store::read(folder, &generation);
-        store
-            .entries
-            .retain(|_, c| matches!(c, Choice::StateLayout { .. }));
-        Self(store)
-    }
-    pub(super) fn checked(&self, block: &str, input: &str) -> Option<super::layouts::Domains> {
-        let id = state_feature_id(block);
-        let choice = self.0.entries.get(&id)?;
-        let Choice::StateLayout { properties, .. } = choice else {
-            return None;
-        };
-        if !self
-            .0
-            .layouts
-            .get(&id)?
-            .matches(&self.0.generation, input, choice)
-        {
-            return None;
-        }
-        Some(
-            properties
-                .iter()
-                .filter(|(_, v)| !v.is_empty())
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect(),
-        )
-    }
-}
-
-fn state_feature_id(block: &str) -> String {
-    format!("state-layout/{block}")
-}
-
-pub(super) fn state_layout_input(block: &Block, evidence: &Value) -> Option<String> {
-    let properties: BTreeMap<_, _> = block
-        .state_properties
-        .iter()
-        .map(|(key, property)| {
-            (
-                key.clone(),
-                property
-                    .values()
-                    .into_iter()
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>(),
-            )
-        })
-        .collect();
-    domain_input(&block.id, &properties, evidence)
-}
-
-pub(super) fn domain_input(
-    block: &str,
-    properties: &super::layouts::Domains,
-    evidence: &Value,
-) -> Option<String> {
-    let count = properties
-        .values()
-        .try_fold(1usize, |n, values| n.checked_mul(values.len()))?;
-    if properties.is_empty()
-        || properties.len() > 12
-        || count > super::states::MAX_STATES_PER_BLOCK
-        || properties.iter().any(|(key, values)| {
-            key.is_empty()
-                || values.len() < 2
-                || values.iter().any(|v| v.is_empty())
-                || values.iter().collect::<BTreeSet<_>>().len() != values.len()
-        })
-    {
-        return None;
-    }
-    let mut refs = BTreeSet::new();
-    if let Some(class) = evidence["registration_class"].as_str() {
-        if !class.is_empty() {
-            refs.insert(format!("class:{class}"));
-        }
-    }
-    if let Some(hierarchy) = evidence["hierarchy"].as_array() {
-        for class in hierarchy.iter().filter_map(Value::as_str).take(32) {
-            if !class.is_empty() {
-                refs.insert(format!("class:{class}"));
-            }
-        }
-    }
-    for field in evidence["fields"].as_array()?.iter().take(128) {
-        if let (Some(owner), Some(name)) = (field["owner"].as_str(), field["field"].as_str()) {
-            refs.insert(format!("field:{owner}.{name}"));
-        }
-    }
-    if let Some(items) = evidence["evidence_refs"].as_array() {
-        refs.extend(
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .filter(|item| !item.is_empty() && item.len() <= 512)
-                .take(64)
-                .map(str::to_owned),
-        );
-    }
-    let evidence_refs: Vec<String> = refs.into_iter().take(64).collect();
-    if evidence_refs.is_empty() {
-        return None;
-    }
-    let mut class_evidence = evidence.clone();
-    if let Some(obj) = class_evidence.as_object_mut() {
-        obj.remove("resource_evidence");
-    }
-    let mut data = json!({
-        "kind":"state_layout", "block":block, "profile":"1.21.1",
-        "optional_properties":evidence["optional_properties"],
-        "conditions":evidence["hooks"],
-        "state_count":count, "properties":properties,
-        "class_evidence":class_evidence, "evidence_refs":evidence_refs,
-        "resource_evidence":evidence["resource_evidence"],
-        "rule":"Keep every property. Only optional_properties may be disabled with an empty array when a condition does not hold. Otherwise return every value exactly once. Infer Java registration order only from class_evidence and the local version/state evidence. basis must cite one or more exact entries from evidence_refs that support the proposal. Never sort values alphabetically unless the class evidence proves that order."
-    });
-    if data.to_string().len() > 30 * 1024 {
-        data["resource_evidence"] = Value::Null;
-    }
-    if data.to_string().len() > 30 * 1024 {
-        data["class_evidence"]["hooks"] = Value::Null;
-    }
-    let input = data.to_string();
-    (input.len() <= 30 * 1024).then_some(input)
-}
-
-fn state_domains_match(allowed: &Value, properties: &BTreeMap<String, Vec<String>>) -> bool {
-    let Some(allowed) = allowed.as_object() else {
-        return false;
-    };
-    if allowed.len() != properties.len() {
-        return false;
-    }
-    let mut total = 1usize;
-    for (key, values) in properties {
-        let Some(wanted) = allowed.get(key).and_then(Value::as_array) else {
-            return false;
-        };
-        let mut expected: Vec<_> = wanted.iter().filter_map(Value::as_str).collect();
-        let mut actual: Vec<_> = values.iter().map(String::as_str).collect();
-        if expected.len() != wanted.len()
-            || values.len() != expected.len()
-            || actual.iter().collect::<BTreeSet<_>>().len() != actual.len()
-        {
-            return false;
-        }
-        expected.sort_unstable();
-        actual.sort_unstable();
-        if actual != expected {
-            return false;
-        }
-        let Some(next) = total.checked_mul(values.len()) else {
-            return false;
-        };
-        total = next;
-        if total > super::states::MAX_STATES_PER_BLOCK {
-            return false;
-        }
-    }
-    total > 0
-}
-
-fn valid_state_layout(choice: &Choice, input: &str) -> bool {
-    let Choice::StateLayout {
-        block,
-        properties,
-        basis,
-    } = choice
-    else {
-        return false;
-    };
-    let Ok(evidence) = serde_json::from_str::<Value>(input) else {
-        return false;
-    };
-    let Some(refs) = evidence["evidence_refs"].as_array() else {
-        return false;
-    };
-    let allowed: BTreeSet<_> = refs.iter().filter_map(Value::as_str).collect();
-    if basis.is_empty()
-        || basis.len() > 16
-        || basis.iter().collect::<BTreeSet<_>>().len() != basis.len()
-        || basis.iter().any(|item| !allowed.contains(item.as_str()))
-    {
-        return false;
-    }
-    let mut expanded = properties.clone();
-    for (key, values) in &mut expanded {
-        if values.is_empty()
-            && evidence["optional_properties"]
-                .as_array()
-                .is_some_and(|list| list.iter().any(|k| k.as_str() == Some(key.as_str())))
-        {
-            let Ok(known) = serde_json::from_value(evidence["properties"][key].clone()) else {
-                return false;
-            };
-            *values = known;
-        }
-    }
-    if evidence["kind"] != "state_layout"
-        || evidence["block"] != *block
-        || !state_domains_match(&evidence["properties"], &expanded)
-        || expanded
-            .values()
-            .try_fold(1usize, |n, values| n.checked_mul(values.len()))
-            != evidence["state_count"].as_u64().map(|n| n as usize)
-    {
-        return false;
-    }
-    // When the class scanner recovered a complete Java value order, require
-    // that exact order. LLM inference only fills gaps that static evidence
-    // cannot resolve, while retaining a cited bytecode basis for replay.
-    let Some(fields) = evidence["class_evidence"]["fields"].as_array() else {
-        return false;
-    };
-    for (key, proposed) in &expanded {
-        let known: Vec<_> = fields
-            .iter()
-            .filter(|field| field["property"] == *key)
-            .filter_map(|field| field["values"].as_array())
-            .filter(|values| values.len() == proposed.len())
-            .filter_map(|values| values.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
-            .collect();
-        if !known.is_empty()
-            && known.iter().any(|order| {
-                order
-                    .iter()
-                    .copied()
-                    .ne(proposed.iter().map(String::as_str))
-            })
-        {
-            return false;
-        }
-    }
-    true
-}
-
 pub(crate) fn behavior_stamp(mods: &[ContentMod]) -> String {
     let mut hash = Sha256::new();
     hash.update(ABI);
-    hash.update(b"shared-property-domains-v2");
+    hash.update(b"shared-property-domains-v1");
     if let Some(profile) = mod_list::java_native_profile() {
         hash.update(profile.version());
         for (key, index) in visual_choices(mods, profile) {
@@ -1069,11 +721,6 @@ pub(crate) fn behavior_stamp(mods: &[ContentMod]) -> String {
         .filter_map(|m| m.content.source().parent())
         .collect::<BTreeSet<_>>();
     for folder in folders {
-        if let Ok(dir) = storage(folder)
-            && let Some(marker) = read_limited(&dir.join("reload-generation"), 64)
-        {
-            hash.update(marker);
-        }
         for path in originals(folder) {
             if let Ok(meta) = path.symlink_metadata() {
                 hash.update(format!(
@@ -1174,10 +821,6 @@ struct Feature {
     status: &'static str,
     evidence: String,
     affects_join: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    dependency: Option<mod_protocol::DependencyIssue>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    report_status: Option<&'static str>,
     input: Option<String>,
     applied: Option<Choice>,
 }
@@ -1195,8 +838,6 @@ impl Feature {
             status,
             evidence: evidence.into(),
             affects_join,
-            dependency: None,
-            report_status: None,
             input: None,
             applied: None,
         }
@@ -1217,26 +858,6 @@ impl Row {
             sha256: String::new(),
             features: vec![Feature::new("package", "模组包", "CONFLICT", message, true)],
         }
-    }
-}
-
-// These integration fixtures run individually because the game profile is
-// process-wide. Keep the runtime and dependency resolver on the same version
-// as the packet decoder, including when returning early from a static replay.
-#[cfg(test)]
-pub(super) struct FixtureProfile(Option<JavaProfile>);
-#[cfg(test)]
-impl FixtureProfile {
-    pub(super) fn select(profile: JavaProfile) -> Self {
-        let old = Self(mod_list::java_native_profile());
-        mod_list::set_java_native_profile(Some(profile));
-        old
-    }
-}
-#[cfg(test)]
-impl Drop for FixtureProfile {
-    fn drop(&mut self) {
-        mod_list::set_java_native_profile(self.0);
     }
 }
 
@@ -1336,10 +957,7 @@ fn enabled(folder: &Path, profile: JavaProfile) -> Result<(Vec<ContentMod>, Vec<
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, tag = "op", rename_all = "snake_case")]
 enum Command {
-    ReloadJars { client_jar: Option<PathBuf> },
-    Inspect {
-        resources: Option<PathBuf>,
-    },
+    Inspect { resources: Option<PathBuf> },
     Check {
         generation: String,
     },
@@ -1347,8 +965,6 @@ enum Command {
         generation: String,
         id: String,
         output: String,
-        model: Option<String>,
-        prompt: Option<String>,
     },
     Reset {
         generation: String,
@@ -1374,26 +990,8 @@ fn inventory(folder: &Path, resources: Option<&Path>) -> Result<Vec<Stamp>, Stri
     }
     let mut files = Vec::new();
     let mut paths = originals(folder);
-    paths.extend(super::local_states::config_files(folder));
-    if let Some(base) = resources {
-        paths.extend(
-            [
-                "facts.json",
-                "gameplay-facts.json",
-                "cached-collision.nbt",
-                "worldgen/blocks/cached-support.nbt",
-                "occlusion.nbt",
-            ]
-            .into_iter()
-            .map(|name| base.join(name))
-            .filter(|path| path.is_file()),
-        );
-    }
-    if let Ok(dir) = storage(folder) {
-        let marker = dir.join("reload-generation");
-        if marker.is_file() {
-            paths.push(marker);
-        }
+    if let Some(facts) = resources.map(|dir| dir.join("facts.json")).filter(|path| path.is_file()) {
+        paths.push(facts);
     }
     let limit = paths.len() + 1025;
     for entry in fs::read_dir(folder).map_err(|e| e.to_string())? {
@@ -1431,7 +1029,6 @@ struct Inspection {
     generation: String,
     rows: Vec<Row>,
     menus: BTreeMap<String, Menu>,
-    state_evidence: BTreeMap<String, String>,
 }
 
 fn behavior_features(
@@ -1483,18 +1080,11 @@ fn behavior_features(
             ),
             false,
         );
-        let geometry = c.source.starts_with("model:");
-        if geometry {
-            f.evidence = format!(
-                "模型几何可补充以下未知状态。{improvements}。仅当模型形状符合实际交互时采用此近似值。"
-            );
-        }
         let input=json!({
-            "kind":"behavior","block":b.id,"source":symbol(&c.source),"state_count":summary.states,
-            "evidence":c.sample,
+            "kind":"behavior","source":symbol(&c.source),"state_count":summary.states,
             "channels":["outline","collision","occlusion","interaction","emission","support"],
-            "confirmed":summary.known,"candidate_gain":c.gained,
-            "rule":if geometry {"Assess whether the bound local model cuboids represent physical geometry of this block. C00 fills unknown channels only. Skip for passable, decorative, animated or context-dependent models or uncertainty."} else {"Select only invariant results for pure state queries. No known result may change. Abstain for uncertain external dependencies."},
+            "confirmed":summary.known,"additional_path_invariant":c.gained,
+            "rule":"Only select the local path-invariant result for pure state queries. Both arms of up to two unknown guards were evaluated. No known result may change. Abstain for uncertain external dependencies.",
             "choices":numbered(vec![Choice::Behavior{index:0}])
         }).to_string();
         if input.len() <= 8192 {
@@ -1675,15 +1265,10 @@ fn derived_features(features: &mut Vec<Feature>, m: &ContentMod) {
     }
 }
 
-fn inspect(
-    folder: &Path,
-    profile: JavaProfile,
-    files: Vec<Stamp>,
-    resources: Option<PathBuf>,
-) -> Result<Inspection, String> {
+fn inspect(folder: &Path, profile: JavaProfile, files: Vec<Stamp>, resources: Option<PathBuf>) -> Result<Inspection, String> {
     let (mods, mut rows) = enabled(folder, profile)?;
     let (generation, hashes) = identity(&mods, profile)?;
-    let (excluded, dependencies) = mod_protocol::exclusions(
+    let excluded = mod_protocol::exclusions(
         mods.iter().flat_map(mod_protocol::read_import).collect(),
         profile,
     );
@@ -1701,33 +1286,17 @@ fn inspect(
         inspected.insert(m.id.clone(), result);
     }
     let mut menus = BTreeMap::new();
-    let layouts = match resources
-        .as_deref()
-        .filter(|dir| dir.join("facts.json").is_file())
-    {
+    let layouts = match resources.as_deref().filter(|dir| dir.join("facts.json").is_file()) {
         Some(base) => super::Layouts::read_for_base(&mods, profile, base),
         None => super::Layouts::read_for(&mods, profile),
     };
-    let mut state_evidence = BTreeMap::new();
-
     let mut behavior_slots = MAX_CHOICES / 2;
     let has_report = layouts.as_ref().is_ok_and(|l| l.has_report());
-    let has_declaration = layouts.as_ref().is_ok_and(|l| l.has_declaration());
-    let has_state_override = has_report || has_declaration;
-    let verified = has_report
-        && resources
-            .as_ref()
-            .is_some_and(|r| r.join("facts.json").is_file());
-    let changes_states = !has_state_override && layouts.as_ref().is_ok_and(|l| l.has_state_hooks());
-    let report_status = match &layouts {
-        Err(_) => "conflict",
-        Ok(_) if has_declaration => "declared",
-        Ok(_) if verified => "verified",
-        Ok(_) if has_report => "unverified",
-        Ok(_) if changes_states => "local_review",
-        Ok(l) if l.prefix_len() > 0 => "local",
-        _ => "absent",
-    };
+    let changes_states = !has_report
+        && inspected
+            .values()
+            .filter_map(|a| a.as_ref().ok())
+            .any(|a| !a.state_mixins.is_empty());
     for m in &mods {
         let meta = mod_protocol::read_import(m);
         let id = meta.first().map_or(&m.id, |r| &r.id);
@@ -1737,20 +1306,13 @@ fn inspect(
             .iter()
             .any(|path| path.ends_with(super::layouts::REPORT))
         {
-            let mut feature = match &layouts {
-                Ok(_) if verified => Feature::new(
+            let feature = match &layouts {
+                Ok(l) if l.has_report() => Feature::new(
                     "state_report",
                     "客户端导出状态表",
                     "EXACT",
-                    "已核对版本、原版状态顺序和本地方块模型。进服时还会核对服务器方块集合。",
+                    "已核对导出表格式。启动时核对版本与原版状态顺序，进服时核对服务器方块集合。请确保导出环境使用相同配置。",
                     false,
-                ),
-                Ok(_) if has_report => Feature::new(
-                    "state_report",
-                    "客户端导出状态表",
-                    "AMBIGUOUS",
-                    "已检查报告格式，缺少基础游戏资源。请先完成资源下载并重新分析。",
-                    true,
                 ),
                 other => Feature::new(
                     "state_report",
@@ -1760,39 +1322,6 @@ fn inspect(
                         .as_ref()
                         .err()
                         .map_or("当前版本不使用此表", String::as_str),
-                    true,
-                ),
-            };
-            feature.report_status = Some(report_status);
-            rows.push(Row {
-                id: id.clone(),
-                version: profile.version().into(),
-                sha256: String::new(),
-                features: vec![feature],
-            });
-            continue;
-        }
-        if m.content
-            .files
-            .iter()
-            .any(|path| path.ends_with(super::state_decl::FILE))
-        {
-            let feature = match &layouts {
-                Ok(l) if l.has_declaration() => Feature::new(
-                    "state_declaration",
-                    "运行时状态声明",
-                    "EXACT",
-                    "已核对声明格式并应用方块属性变更。启动时核对原版映射，进服时核对服务器方块集合与状态顺序。声明只覆盖已列出的方块与属性。",
-                    false,
-                ),
-                other => Feature::new(
-                    "state_declaration",
-                    "运行时状态声明",
-                    "CONFLICT",
-                    other
-                        .as_ref()
-                        .err()
-                        .map_or("当前版本不使用此声明", String::as_str),
                     true,
                 ),
             };
@@ -1826,15 +1355,13 @@ fn inspect(
                 true,
             ));
         } else if let Some(reason) = excluded.get(id) {
-            let mut feature = Feature::new(
+            features.push(Feature::new(
                 "dependencies",
                 "依赖和握手",
                 "MISSING",
                 format!("{reason}。完整回调和握手声明不可用，独立界面仍可协商。"),
                 true,
-            );
-            feature.dependency = dependencies.get(id).cloned();
-            features.push(feature);
+            ));
         } else {
             features.push(Feature::new(
                 "dependencies",
@@ -1867,14 +1394,12 @@ fn inspect(
                         .content
                         .blocks
                         .iter()
-                        .filter(|b| {
-                            layouts.declared(&b.id) && !layouts.local.unresolved.contains_key(&b.id)
-                        })
+                        .filter(|b| layouts.declared(&b.id))
                         .count();
                     let count = m.content.blocks.len();
                     let status = if count < declared {
                         "MISSING"
-                    } else if exact < count || (has_report && !verified) {
+                    } else if exact < count || changes_states {
                         "AMBIGUOUS"
                     } else {
                         "EXACT"
@@ -1883,19 +1408,15 @@ fn inspect(
                         .content
                         .blocks
                         .iter()
-                        .filter(|b| {
-                            !layouts.declared(&b.id) || layouts.local.unresolved.contains_key(&b.id)
-                        })
+                        .filter(|b| !layouts.declared(&b.id))
                         .take(4)
                         .map(|b| b.id.as_str())
                         .collect::<Vec<_>>()
                         .join("、");
                     let note = if has_report {
                         "已使用本地导出表，仍需核对服务器的方块集合。"
-                    } else if has_declaration {
-                        "已应用运行时状态声明，仍需核对服务器的方块集合与属性顺序。"
                     } else if changes_states {
-                        "已从本机原版状态表和模组资源生成基线。检测到可能改变运行时状态的注入，AI 可结合可用属性布局给出版本和配置建议，最终仍需联机核验。"
+                        "存在可能改变状态顺序的注入。基础声明不能证明最终编号，可导入配置一致的客户端状态表。"
                     } else {
                         "仍需核对服务端方块集合与属性顺序。"
                     };
@@ -1910,45 +1431,6 @@ fn inspect(
                         status != "EXACT",
                     ));
                 }
-            }
-        }
-        if let Ok(layouts) = &layouts {
-            for (block, (owner, source)) in &layouts.local.proposals {
-                if owner != id {
-                    continue;
-                }
-                let mut prompt =
-                    serde_json::from_str::<Value>(source).map_err(|e| e.to_string())?;
-                prompt["generation"] = json!(generation);
-                prompt["jar_sha256"] = json!(source_hash(m));
-                let key = state_feature_id(block);
-                let input = prompt.to_string();
-                let mut feature = Feature::new(
-                    &key,
-                    format!("{block} · 方块状态布局"),
-                    "AMBIGUOUS",
-                    if prompt["conditions"].is_array() {
-                        "已生成本机布局，可结合注入方法、条件和默认配置复核。"
-                    } else {
-                        "可依据本机类和资源补全 Java 状态顺序。"
-                    },
-                    false,
-                );
-                state_evidence.insert(key, input.clone());
-                feature.input = Some(input);
-                features.push(feature);
-            }
-            if let Some(findings) = layouts.local.findings.get(id) {
-                let detail = findings
-                    .iter()
-                    .filter(|s| s.starts_with("方块 "))
-                    .chain(findings.iter().filter(|s| !s.starts_with("方块 ")))
-                    .take(12)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join("；");
-                features.push(Feature::new("state_hooks","状态变更分析","RUNTIME",
-                    format!("本机已分析 {} 组变更，原版状态映射共 {} 行。{detail}。请核对服务器配置是否和本机一致。",findings.len(),layouts.prefix_len()),true));
             }
         }
         if let Ok(layouts) = &layouts {
@@ -1988,13 +1470,10 @@ fn inspect(
                     ));
                 }
                 if a.mixins > 0 {
-                    features.push(Feature::new("mixins","注入逻辑","PARTIAL",
-                    format!("检测到 {} 个 Mixin 类；导入时应用有界 Mixin 语义（refmap/remap、@Accessor/@Invoker/@Shadow(prefix/aliases)、@Inject/@Redirect/@Overwrite(aliases)、@ModifyVariable/@ModifyArg/@ModifyArgs/@ModifyConstant/@ModifyReceiver/@WrapWithCondition、@Desc 目标选择器、命名/多 Slice、require/allow、@Implements/@Pseudo/@Final/priority/setSourceFile、MixinExtras 常用注解、构造器和静态初始化块），未支持的选择器、类池外目标或未覆盖的注解会跳过并记录诊断。提供 client.jar 时原版目标类以 overlay 方式加载。",a.mixins),false));
+                    features.push(Feature::new("mixins","注入逻辑","UNSUPPORTED",
+                    format!("检测到 {} 个 Mixin 类，通用客户端只读取能证明的声明，未执行任意注入逻辑。",a.mixins),false));
                 }
-                if !a.state_mixins.is_empty()
-                    && !has_state_override
-                    && !features.iter().any(|f| f.id == "state_hooks")
-                {
+                if !a.state_mixins.is_empty() && !has_report {
                     let examples = a
                         .state_mixins
                         .iter()
@@ -2003,7 +1482,7 @@ fn inspect(
                         .collect::<Vec<_>>()
                         .join("、");
                     let evidence = format!(
-                        "有 {} 处注入可能改变方块状态，包含 {examples}。本机已生成原版基线和可证明的模组状态布局。AI 可进一步分析本机版本、属性证据和状态候选，并给出服务器配置核对步骤。",
+                        "有 {} 处注入可能改变方块状态，包含 {examples}。若配置会改变属性，请从相同组合的可信 Java 客户端导出并导入 nclr-states.tsv。",
                         a.state_mixins.len()
                     );
                     features.push(Feature::new(
@@ -2012,18 +1491,6 @@ fn inspect(
                         "AMBIGUOUS",
                         evidence,
                         true,
-                    ));
-                } else if !a.state_mixins.is_empty() && has_declaration {
-                    let evidence = format!(
-                        "有 {} 处注入可能改变方块状态；已启用运行时状态声明，进服时按声明核对服务器方块集合与状态顺序。若声明未覆盖全部注入，请补充声明或改用客户端导出状态表。",
-                        a.state_mixins.len()
-                    );
-                    features.push(Feature::new(
-                        "state_hooks",
-                        "运行时状态变更",
-                        "PARAMETRIC",
-                        evidence,
-                        false,
                     ));
                 }
                 for (key, reason) in &a.unresolved {
@@ -2126,11 +1593,6 @@ fn inspect(
             )),
             _ => (),
         }
-        for feature in &mut features {
-            if matches!(feature.id.as_str(), "states" | "state_hooks") {
-                feature.report_status = Some(report_status);
-            }
-        }
         rows.push(Row {
             id: id.clone(),
             version: meta.first().map(|r| r.version.clone()).unwrap_or_default(),
@@ -2148,17 +1610,11 @@ fn inspect(
         generation,
         rows,
         menus,
-        state_evidence,
     })
 }
 
 impl Inspection {
     fn verifies(&self, id: &str, choice: &Choice) -> bool {
-        if let Some(input) = self.state_evidence.get(id) {
-            return valid_state_layout(choice, input)
-                && matches!(choice, Choice::StateLayout { block, .. }
-                    if id == state_feature_id(block));
-        }
         let Some((name, kind)) = id.rsplit_once('#') else {
             return false;
         };
@@ -2193,7 +1649,7 @@ impl Inspection {
         action: Command,
     ) -> Result<Value, String> {
         match &action {
-            Command::Inspect { .. } | Command::ReloadJars { .. } => (),
+            Command::Inspect { .. } => (),
             Command::Check { generation }
             | Command::Apply { generation, .. }
             | Command::Reset { generation, .. } => {
@@ -2214,14 +1670,6 @@ impl Inspection {
                         let Some(choice) = store.entries.get(&feature.id) else {
                             continue;
                         };
-                        if self.state_evidence.get(&feature.id).is_some_and(|input| {
-                            store.layouts.get(&feature.id).is_some_and(|origin| {
-                                origin.matches(&self.generation, input, choice)
-                            })
-                        }) {
-                            feature.applied = Some(choice.clone());
-                            continue;
-                        }
                         let Some((name, kind)) = feature.id.rsplit_once('#') else {
                             continue;
                         };
@@ -2248,324 +1696,34 @@ impl Inspection {
                     json!({"generation":self.generation,"profile":profile.version(),"analyzer":ABI,"mods":self.rows}),
                 );
             }
-            Command::Apply {
-                id,
-                output,
-                model,
-                prompt,
-                ..
-            } => {
-                if output.len() > 64 * 1024 {
+            Command::Apply { id, output, .. } => {
+                if output.len() > 2048 {
                     return Err("模型输出超过限制".into());
                 }
                 let choice: Choice = serde_json::from_str(&output)
                     .map_err(|_| "未通过候选格式验证，已保留静态结果")?;
                 if !self.verifies(&id, &choice) {
-                    if let Some(input) = self.state_evidence.get(&id) {
-                        let data = serde_json::from_str::<Value>(input).unwrap_or_default();
-                        let reason = match &choice {
-                            Choice::StateLayout { block, .. } if data["block"] != *block => {
-                                "target_mismatch"
-                            }
-                            Choice::StateLayout { basis, .. }
-                                if basis.is_empty()
-                                    || basis.iter().any(|r| {
-                                        !data["evidence_refs"].as_array().is_some_and(|refs| {
-                                            refs.iter()
-                                                .any(|item| item.as_str() == Some(r.as_str()))
-                                        })
-                                    }) =>
-                            {
-                                "missing_or_unknown_evidence_reference"
-                            }
-                            Choice::StateLayout { properties, .. } => {
-                                if let Some(key) = data["class_evidence"]["fields"]
-                                    .as_array()
-                                    .into_iter()
-                                    .flatten()
-                                    .filter_map(|f| {
-                                        Some((f["property"].as_str()?, f["values"].as_array()?))
-                                    })
-                                    .find_map(|(k, v)| {
-                                        properties
-                                            .get(k)
-                                            .filter(|p| {
-                                                !p.is_empty()
-                                                    && p.len() == v.len()
-                                                    && p.iter()
-                                                        .map(String::as_str)
-                                                        .ne(v.iter().filter_map(Value::as_str))
-                                            })
-                                            .map(|_| k)
-                                    })
-                                {
-                                    return Err(format!("state_layout:field_order_mismatch:{key}"));
-                                }
-                                "property_domain_or_condition_mismatch"
-                            }
-                            _ => "invalid_layout_type",
-                        };
-                        return Err(format!("state_layout:{reason}"));
-                    }
                     return Err("模型选择超出本地候选范围，已保留静态结果".into());
-                }
-                if let Some(input) = self.state_evidence.get(&id) {
-                    let origin = LayoutOrigin::new(
-                        &self.generation,
-                        input,
-                        model.as_deref().unwrap_or("local"),
-                        prompt.as_deref().unwrap_or(LAYOUT_PROMPT),
-                        &choice,
-                    )
-                    .ok_or("模型或提示词版本已变化，请重新分析")?;
-                    store.layouts.insert(id.clone(), origin);
                 }
                 store.entries.insert(id, choice);
             }
             Command::Reset { id, .. } => {
                 if let Some(id) = id {
                     store.entries.remove(&id);
-                    store.layouts.remove(&id);
                 } else {
                     store.entries.clear();
-                    store.layouts.clear();
                 }
             }
-            Command::Check { .. } | Command::ReloadJars { .. } => unreachable!(),
+            Command::Check { .. } => unreachable!(),
         }
         store.write(folder)?;
         Ok(json!({"ok":true}))
     }
 }
 
-/// Validate the replacement against the same enabled imports, model selectors,
-/// projection budget and vanilla adapter that will be used on game launch.
-pub fn validate_state_report(
-    home: &Path,
-    version: &str,
-    path: &Path,
-    base: &Path,
-) -> Result<(), String> {
-    let profile = JavaProfile::from_version(version).ok_or("不支持的 Java 版本")?;
-    if profile != JavaProfile::V1_21_1 {
-        return Err("状态报告只适用于 Java 1.21.1".into());
-    }
-    let manifest = Package::read(path)?.manifest;
-    if mod_list::jar_version(&manifest) != Some(profile) {
-        return Err("请选择与当前游戏版本匹配的状态报告".into());
-    }
-    let content = Content::read(path, &manifest)?;
-    let candidate = ContentMod {
-        id: manifest.id,
-        content,
-        jars: vec![],
-    };
-    if !super::layouts::is_report(&candidate) {
-        return Err("请选择 nclr-states.tsv 或状态报告 HMOD".into());
-    }
-    let (mut mods, _) = enabled(&profile.directory(home), profile)?;
-    mods.retain(|m| !super::layouts::is_report(m));
-    if mods.iter().any(|m| m.id == candidate.id) {
-        return Err("状态报告与已有模组 ID 冲突".into());
-    }
-    mods.push(candidate);
-    if base.join("facts.json").is_file() {
-        super::Layouts::read_for_base(&mods, profile, base)?;
-    } else {
-        super::Layouts::read_for(&mods, profile)?;
-    }
-    Ok(())
-}
-
-pub fn is_state_report(path: &Path, id: &str) -> bool {
-    if !id.starts_with("state_report_") {
-        return false;
-    }
-    Package::read(path)
-        .ok()
-        .and_then(|p| Content::read(path, &p.manifest).ok())
-        .is_some_and(|c| c.files.iter().any(|p| p.ends_with(super::layouts::REPORT)))
-}
-
-pub fn is_state_declaration(path: &Path, id: &str) -> bool {
-    if !id.starts_with(super::state_decl::PREFIX) {
-        return false;
-    }
-    Package::read(path)
-        .ok()
-        .and_then(|p| Content::read(path, &p.manifest).ok())
-        .is_some_and(|c| c.files.iter().any(|p| p.ends_with(super::state_decl::FILE)))
-}
-
-// Rebuild installed conversions, including disabled ones. Deleted mods can still
-// have archived originals, so only match an installed package by source digest.
-// Publish only after all archives have converted and the inventory is unchanged.
-fn reload_jars(folder: &Path, profile: JavaProfile, client_jar: Option<&Path>) -> Result<usize, String> {
-    let convert = |bytes: &[u8], legacy: bool| {
-        let targets = super::vanilla_targets(bytes, client_jar);
-        if legacy && mod_list::java_native_profile() == Some(profile) {
-            super::convert_with_vanilla(bytes, targets.as_ref())
-        } else {
-            super::convert_generic_with_vanilla(bytes, profile, targets.as_ref())
-        }
-    };
-    let before = inventory(folder, None)?;
-    let mut jars = BTreeMap::new();
-    for jar in originals(folder) {
-        jars.insert(digest(&jar)?, jar);
-    }
-    let dir = storage(folder)?;
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|e| e.to_string())?
-        .as_nanos()
-        .to_string();
-    let staging = dir.join(format!(".reload-{stamp}"));
-    fs::create_dir(&staging).map_err(|e| e.to_string())?;
-    let mut restore_failed = false;
-    let result = (|| {
-        let mut files = Vec::new();
-        let mut legacy = BTreeMap::new();
-        for entry in &before {
-            let target = &entry.path;
-            if target.parent() != Some(folder) || !target.extension().is_some_and(|x| x == "hmod") {
-                continue;
-            }
-            let meta = target.symlink_metadata().map_err(|e| e.to_string())?;
-            if !meta.is_file() {
-                return Err("模组路径已变化".into());
-            }
-            let manifest = Package::read(target).map_err(|e| e.to_string())?.manifest;
-            if !mod_list::jar_profile(&manifest)
-                || mod_list::jar_version(&manifest) != Some(profile)
-            {
-                continue;
-            }
-            let content = Content::read(target, &manifest).map_err(|e| e.to_string())?;
-            let m = ContentMod {
-                id: manifest.id.clone(),
-                content,
-                jars: vec![],
-            };
-            if super::layouts::is_report(&m)
-                || m.content.files.iter().any(|p| p.ends_with(super::state_decl::FILE))
-            {
-                continue;
-            }
-            let hash = source_hash(&m);
-            if hash.is_empty() {
-                if legacy.insert(m.id.clone(), target.clone()).is_some() {
-                    return Err(format!("重复的转换包 ID {}", m.id));
-                }
-                continue;
-            }
-            let jar = jars
-                .get(&hash)
-                .ok_or_else(|| format!("{} 缺少匹配的原始 JAR，请重新导入对应版本。", m.id))?;
-            let bytes = read_limited(jar, super::MAX_JAR as u64).ok_or("原始 JAR 不可用")?;
-            if format!("{:x}", Sha256::digest(&bytes)) != hash {
-                return Err("原始 JAR 在重载期间发生变化".into());
-            }
-            let (id, data) =
-                convert(&bytes, false).map_err(|e| format!("{} · {e}", m.id))?;
-            drop(bytes);
-            let temp = staging.join(format!("{}.hmod", files.len()));
-            fs::write(&temp, data).map_err(|e| e.to_string())?;
-            let new = Package::read(&temp).map_err(|e| e.to_string())?.manifest;
-            if id != m.id || new.id != id || mod_list::jar_version(&new) != Some(profile) {
-                return Err(format!("{} 的模组 ID 或目标版本已变化", m.id));
-            }
-            Content::read(&temp, &new).map_err(|e| e.to_string())?;
-            files.push((temp, target.clone()));
-        }
-        // Older resource-only conversions have no source digest. Accept
-        // exactly one archive reproducing all original members. Never infer
-        // identity from the JAR filename or an ID match alone.
-        if !legacy.is_empty() {
-            let mut matches = BTreeMap::new();
-            for (hash, jar) in &jars {
-                let Some(bytes) = read_limited(jar, super::MAX_JAR as u64) else {
-                    continue;
-                };
-                if format!("{:x}", Sha256::digest(&bytes)) != *hash {
-                    return Err("原始 JAR 在重载期间发生变化".into());
-                }
-                let Ok((id, data)) = convert(&bytes, true) else {
-                    continue;
-                };
-                let Some(target) = legacy.get(&id) else {
-                    continue;
-                };
-                let temp = staging.join(format!("legacy-{hash}.hmod"));
-                fs::write(&temp, data).map_err(|e| e.to_string())?;
-                if !super::is_codec_upgrade(target, &temp) && digest(target)? != digest(&temp)? {
-                    fs::remove_file(temp).map_err(|e| e.to_string())?;
-                    continue;
-                }
-                let new = Package::read(&temp).map_err(|e| e.to_string())?.manifest;
-                if id != new.id || mod_list::jar_version(&new) != Some(profile) {
-                    return Err(format!("{} 的模组 ID 或目标版本已变化", id));
-                }
-                Content::read(&temp, &new).map_err(|e| e.to_string())?;
-                if matches.insert(id.clone(), temp).is_some() {
-                    return Err(format!("{} 匹配多个原始 JAR，请重新导入对应版本。", id));
-                }
-            }
-            for (id, target) in legacy {
-                let temp = matches
-                    .remove(&id)
-                    .ok_or_else(|| format!("{} 缺少匹配的原始 JAR，请重新导入对应版本。", id))?;
-                files.push((temp, target));
-            }
-        }
-        if files.is_empty() {
-            return Err("当前版本没有可重载的 JAR 转换包。".into());
-        }
-        if before != inventory(folder, None)? {
-            return Err("分析期间模组已变化，请重试。".into());
-        }
-        let count = files.len();
-        // A fresh analysis generation invalidates choices, checkpoints and
-        // generated content even for byte-identical deterministic conversions.
-        let token = staging.join("generation");
-        fs::write(&token, &stamp).map_err(|e| e.to_string())?;
-        files.push((token, dir.join("reload-generation")));
-        let mut published: Vec<(PathBuf, PathBuf)> = Vec::new();
-        for (i, (from, to)) in files.into_iter().enumerate() {
-            let backup = staging.join(format!("{i}.bak"));
-            let publish = || -> std::io::Result<()> {
-                if i < count {
-                    fs::hard_link(&to, &backup)?;
-                }
-                fs::rename(&from, &to)
-            };
-            if let Err(e) = publish() {
-                for (old, target) in published.into_iter().rev() {
-                    if fs::rename(old, target).is_err() {
-                        restore_failed = true;
-                    }
-                }
-                if restore_failed {
-                    return Err(format!(
-                        "恢复部分文件失败，已保留备份目录 .reload-{stamp}。"
-                    ));
-                }
-                return Err(e.to_string());
-            }
-            published.push((backup, to));
-        }
-        Ok(count)
-    })();
-    if !restore_failed {
-        let _ = fs::remove_dir_all(staging);
-    }
-    result
-}
-
 pub fn request(home: &Path, version: &str, command: &str) -> Result<String, String> {
     static PROOFS: Mutex<BTreeMap<PathBuf, Inspection>> = Mutex::new(BTreeMap::new());
-    if command.len() > 128 * 1024 {
+    if command.len() > 8192 {
         return Err("请求过大".into());
     }
     let profile = JavaProfile::from_version(version).ok_or("不支持的 Java 版本")?;
@@ -2577,28 +1735,12 @@ pub fn request(home: &Path, version: &str, command: &str) -> Result<String, Stri
     storage(&folder)?;
     let action = serde_json::from_str(command).map_err(|_| "无效的转换请求")?;
     let mut cache = PROOFS.lock().map_err(|_| "分析器不可用")?;
-    if let Command::ReloadJars { ref client_jar } = action {
-        if mod_list::java_native_profile() != Some(profile) {
-            return Err("当前 Fabric 版本已变化".into());
-        }
-        let count = reload_jars(&folder, profile, client_jar.as_deref())?;
-        cache.remove(&folder);
-        if let Some(cache) = CACHE.get()
-            && let Ok(mut cache) = cache.lock()
-        {
-            cache.clear();
-        }
-        return Ok(json!({"ok":true,"count":count}).to_string());
-    }
     let resources = match &action {
         Command::Inspect { resources } => resources.clone(),
         _ => cache.get(&folder).and_then(|entry| entry.resources.clone()),
     };
     let files = inventory(&folder, resources.as_deref())?;
-    if cache
-        .get(&folder)
-        .is_none_or(|proof| proof.files != files || proof.resources != resources)
-    {
+    if cache.get(&folder).is_none_or(|proof| proof.files != files) {
         cache.remove(&folder);
         if !matches!(action, Command::Inspect { .. }) {
             return Err("模组或版本已变化，请重新分析".into());
@@ -2626,44 +1768,6 @@ mod tests {
         screens::StaticScreen,
         semantic::{ChoiceList, Column, Meter},
     };
-    #[test]
-    fn reload_matches_original_even_when_disabled_and_invalidates_old_choices() {
-        let tmp = tempfile::tempdir().unwrap();
-        let profile = JavaProfile::V1_21_1;
-        let dir = profile.directory(tmp.path());
-        let src = dir.join("originals");
-        fs::create_dir_all(&src).unwrap();
-        let jar = super::super::tests::make_jar(&[
-            (
-                "fabric.mod.json",
-                br#"{"id":"demo","version":"2","depends":{"minecraft":"1.21.1"}}"#,
-            ),
-            (
-                "assets/demo/models/item/widget.json",
-                br#"{"parent":"minecraft:item/generated"}"#,
-            ),
-        ]);
-        let (id, bytes) = super::super::convert_generic(&jar, profile).unwrap();
-        let pkg = dir.join(format!("{id}.hmod"));
-        fs::write(&pkg, &bytes).unwrap();
-        fs::write(dir.join(mod_list::FILE), "mod.demo:false\n").unwrap();
-        fs::write(src.join("unrelated.jar"), b"invalid").unwrap();
-        assert!(reload_jars(&dir, profile, None).is_err());
-        assert_eq!(fs::read(&pkg).unwrap(), bytes);
-        fs::write(src.join("archive (2).JAR"), &jar).unwrap();
-        assert_eq!(reload_jars(&dir, profile, None).unwrap(), 1);
-        let marker = dir.join("semantic/reload-generation");
-        let first = fs::read(&marker).unwrap();
-        assert_eq!(reload_jars(&dir, profile, None).unwrap(), 1);
-        assert_ne!(fs::read(marker).unwrap(), first);
-        assert_eq!(
-            fs::read_to_string(dir.join(mod_list::FILE)).unwrap(),
-            "mod.demo:false\n"
-        );
-        assert_eq!(fs::read(src.join("archive (2).JAR")).unwrap(), jar);
-        assert_eq!(fs::read(&pkg).unwrap(), bytes);
-    }
-
     fn list_plan() -> Plan {
         Plan::new(Menu {
             class: "test/SomeMenu".into(),
@@ -2787,135 +1891,6 @@ mod tests {
         assert!(Store::default().write(temp.path()).is_err());
     }
     #[test]
-    fn state_layout_requires_complete_domains_and_cited_local_evidence() {
-        let input = json!({
-            "kind":"state_layout",
-            "block":"demo:machine",
-            "state_count":6,
-            "properties":{"facing":["north","south","west"],"powered":["true","false"]},
-            "evidence_refs":["class:demo/MachineBlock","field:demo/MachineBlock.FACING"],
-            "class_evidence":{"fields":[
-                {"property":"facing","values":["north","south","west"]},
-                {"property":"powered","values":[]}
-            ]}
-        })
-        .to_string();
-        let make = |properties, basis: Vec<String>| Choice::StateLayout {
-            block: "demo:machine".into(),
-            properties,
-            basis,
-        };
-        let original = BTreeMap::from([
-            (
-                "facing".into(),
-                vec!["north".into(), "south".into(), "west".into()],
-            ),
-            ("powered".into(), vec!["true".into(), "false".into()]),
-        ]);
-        let valid = make(
-            original.clone(),
-            vec!["field:demo/MachineBlock.FACING".into()],
-        );
-        assert!(valid_state_layout(&valid, &input));
-        let origin =
-            LayoutOrigin::new("generation", &input, "alpha", LAYOUT_PROMPT, &valid).unwrap();
-        assert!(origin.matches("generation", &input, &valid));
-        assert!(!origin.matches("other", &input, &valid));
-        assert!(LayoutOrigin::new("generation", &input, "alpha", "old", &valid).is_none());
-        let second =
-            LayoutOrigin::new("generation", &input, "beta", LAYOUT_PROMPT, &valid).unwrap();
-        assert_ne!(origin.key, second.key);
-        let mut conditional: Value = serde_json::from_str(&input).unwrap();
-        conditional["optional_properties"] = json!(["powered"]);
-        let conditional = conditional.to_string();
-        assert!(!origin.matches("generation", &conditional, &valid));
-        let mut disabled = original.clone();
-        disabled.get_mut("powered").unwrap().clear();
-        let disabled = make(disabled, vec!["class:demo/MachineBlock".into()]);
-        assert!(!valid_state_layout(&disabled, &input));
-        assert!(valid_state_layout(&disabled, &conditional));
-        let key = state_feature_id("demo:machine");
-        let mut cache = Store::default();
-        cache.generation = "generation".into();
-        cache.layouts.insert(
-            key.clone(),
-            LayoutOrigin::new(
-                "generation",
-                &conditional,
-                "alpha",
-                LAYOUT_PROMPT,
-                &disabled,
-            )
-            .unwrap(),
-        );
-        cache.entries.insert(key, disabled);
-        let decisions = StateChoices(cache);
-        let layout = decisions.checked("demo:machine", &conditional).unwrap();
-        assert_eq!(layout.len(), 1);
-        assert_eq!(layout["facing"].len(), 3);
-        assert!(decisions.checked("demo:machine", &input).is_none());
-        assert!(decisions.checked("demo:other", &conditional).is_none());
-        let uncited = make(original.clone(), vec![]);
-        assert!(!valid_state_layout(&uncited, &input));
-        let wrong_reference = make(original.clone(), vec!["field:other/Block.FACING".into()]);
-        assert!(!valid_state_layout(&wrong_reference, &input));
-        let repeated_reference = make(
-            original.clone(),
-            vec![
-                "class:demo/MachineBlock".into(),
-                "class:demo/MachineBlock".into(),
-            ],
-        );
-        assert!(!valid_state_layout(&repeated_reference, &input));
-        let wrong_domain = make(
-            BTreeMap::from([
-                ("facing".into(), vec!["west".into(), "north".into()]),
-                ("powered".into(), vec!["true".into(), "false".into()]),
-            ]),
-            vec!["field:demo/MachineBlock.FACING".into()],
-        );
-        assert!(!valid_state_layout(&wrong_domain, &input));
-        let wrong_known_order = make(
-            BTreeMap::from([
-                (
-                    "facing".into(),
-                    vec!["south".into(), "west".into(), "north".into()],
-                ),
-                ("powered".into(), vec!["true".into(), "false".into()]),
-            ]),
-            vec!["field:demo/MachineBlock.FACING".into()],
-        );
-        assert!(!valid_state_layout(&wrong_known_order, &input));
-    }
-
-    #[test]
-    fn state_layout_candidate_uses_imported_domains_without_class_index() {
-        let block = Block {
-            id: "demo:machine".into(),
-            state_properties: BTreeMap::from([(
-                "mode".into(),
-                horizon_mod_package::content::StateProperty::Enum {
-                    values: vec!["z".into(), "a".into()],
-                },
-            )]),
-            ..Block::default()
-        };
-        let evidence = json!({
-            "registration_class":"", "hierarchy":[], "fields":[],
-            "evidence_refs":["block-properties:demo:machine"],
-            "property_domains_source":"imported_block_model"
-        });
-        let input = state_layout_input(&block, &evidence)
-            .expect("local state domains should offer an AI candidate");
-        assert!(input.contains("block-properties:demo:machine"));
-        let choice = Choice::StateLayout {
-            block: block.id.clone(),
-            properties: BTreeMap::from([("mode".into(), vec!["z".into(), "a".into()])]),
-            basis: vec!["block-properties:demo:machine".into()],
-        };
-        assert!(valid_state_layout(&choice, &input));
-    }
-    #[test]
     #[ignore = "requires local NCLR_SEMANTIC_JARS; optional output under NCLR_REPORT_DIR"]
     fn local_import_report_and_game() {
         use horizon_core::nbt::Tag;
@@ -2930,7 +1905,6 @@ mod tests {
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| temp.path().to_owned());
         let profile = JavaProfile::V1_21_1;
-        let _selected = FixtureProfile::select(profile);
         let dir = profile.directory(&home);
         fs::create_dir_all(&dir).unwrap();
         let mut switches = String::new();
@@ -2943,10 +1917,6 @@ mod tests {
                     continue;
                 }
             };
-            if std::env::var_os("NCLR_TEST_RELOAD").is_some() {
-                fs::create_dir_all(dir.join("originals")).unwrap();
-                fs::write(dir.join("originals").join(format!("{id}.jar")), &jar).unwrap();
-            }
             let path = dir.join(format!("{id}.hmod"));
             fs::write(&path, package).unwrap();
             switches.push_str(&format!("mod.{id}:true\n"));
@@ -2972,24 +1942,7 @@ mod tests {
             request(&home, profile.version(), &j.to_string())
                 .and_then(|s| serde_json::from_str::<Value>(&s).map_err(|e| e.to_string()))
         };
-        let previous = if std::env::var_os("NCLR_TEST_RELOAD").is_some() {
-            let initial = invoke(json!({"op":"inspect","resources":std::env::var_os("NCLR_CAPTURE_BASE").map(PathBuf::from)})).unwrap();
-            let count = invoke(json!({"op":"reload_jars"})).unwrap()["count"]
-                .as_u64()
-                .unwrap();
-            assert_eq!(count as usize, originals(&dir).len());
-            assert!(invoke(json!({"op":"check","generation":initial["generation"]})).is_err());
-            assert_eq!(
-                fs::read_to_string(dir.join(mod_list::FILE)).unwrap(),
-                switches
-            );
-            eprintln!("Verified {count} rebuilt packages");
-            Some(initial["generation"].clone())
-        } else {
-            None
-        };
         let report = invoke(json!({"op":"inspect", "resources":std::env::var_os("NCLR_CAPTURE_BASE").map(PathBuf::from)})).unwrap();
-        assert_ne!(previous.as_ref(), Some(&report["generation"]));
         fs::write(home.join("report.json"), report.to_string()).unwrap();
         if std::env::var_os("NCLR_TSV").is_some() {
             assert!(
@@ -3013,36 +1966,7 @@ mod tests {
                     continue;
                 };
                 let prompt: Value = serde_json::from_str(prompt).unwrap();
-                let kind = prompt["kind"].as_str().unwrap();
-                let output = match kind {
-                    "state_layout" => {
-                        let mut properties = prompt["properties"].as_object().unwrap().clone();
-                        if let Some(fields) = prompt["class_evidence"]["fields"].as_array() {
-                            for (key, values) in properties.iter_mut() {
-                                let Some(known) = fields
-                                    .iter()
-                                    .find(|field| field["property"] == *key)
-                                    .and_then(|field| field["values"].as_array())
-                                else {
-                                    continue;
-                                };
-                                let allowed: BTreeSet<_> = values
-                                    .as_array()
-                                    .unwrap()
-                                    .iter()
-                                    .filter_map(Value::as_str)
-                                    .collect();
-                                let proposed: BTreeSet<_> =
-                                    known.iter().filter_map(Value::as_str).collect();
-                                if allowed == proposed && known.len() == allowed.len() {
-                                    *values = Value::Array(known.clone());
-                                }
-                            }
-                        }
-                        let basis = prompt["evidence_refs"].as_array().unwrap()[0].clone();
-                        json!({"kind":"state_layout", "block":prompt["block"],
-                            "properties":properties, "basis":[basis]})
-                    }
+                let output = match prompt["kind"].as_str().unwrap() {
                     "list" => {
                         json!({"kind":"list","primary":prompt["primaryCandidates"][0]["index"],"secondary":-1,"alphabetical":true})
                     }
@@ -3051,37 +1975,26 @@ mod tests {
                     "meter" => json!({"kind":"meter","index":0,"role":"time","style":"percent"}),
                     _ => json!({"kind":"background","index":0}),
                 };
-                if kind == "state_layout" {
-                    let candidate: Choice = serde_json::from_value(output.clone()).unwrap();
-                    assert!(valid_state_layout(&candidate, f["input"].as_str().unwrap()));
-                } else {
-                    assert!(
-                        prompt["choices"]
-                            .as_object()
-                            .unwrap()
-                            .values()
-                            .any(|v| v == &output)
-                    );
-                }
+                assert!(
+                    prompt["choices"]
+                        .as_object()
+                        .unwrap()
+                        .values()
+                        .any(|v| v == &output)
+                );
                 let output = match std::env::var_os("NCLR_LLM_DIR") {
                     Some(folder) => {
-                        let key = kind;
+                        let key = prompt["kind"].as_str().unwrap();
                         let bytes =
                             fs::read(Path::new(&folder).join(format!("llm-{key}.json"))).unwrap();
                         let decision: Value = serde_json::from_slice(&bytes).unwrap();
-                        if kind == "state_layout" {
-                            let candidate: Choice =
-                                serde_json::from_value(decision.clone()).unwrap();
-                            assert!(valid_state_layout(&candidate, f["input"].as_str().unwrap()));
-                        } else {
-                            assert!(
-                                prompt["choices"]
-                                    .as_object()
-                                    .unwrap()
-                                    .values()
-                                    .any(|v| v == &decision)
-                            );
-                        }
+                        assert!(
+                            prompt["choices"]
+                                .as_object()
+                                .unwrap()
+                                .values()
+                                .any(|v| v == &decision)
+                        );
                         decision
                     }
                     None => output,
@@ -3122,7 +2035,7 @@ mod tests {
         }
         assert!(tested > 0);
         assert_eq!(visual_choices(&mods, profile), expected_visual);
-        let applied = invoke(json!({"op":"inspect","resources":std::env::var_os("NCLR_CAPTURE_BASE").map(PathBuf::from)})).unwrap();
+        let applied = invoke(json!({"op":"inspect"})).unwrap();
         for f in applied["mods"]
             .as_array()
             .unwrap()

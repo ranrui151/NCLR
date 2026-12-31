@@ -44,18 +44,6 @@ impl Codec {
 }
 
 pub fn field(vm: &mut Vm, m: &Method) -> Result<Option<Value>> {
-    if m.desc == "Lcom/mojang/serialization/MapCodec;" && m.owner.starts_with("net/minecraft/") {
-        return Ok(Some(vm.intern(
-            "com/mojang/serialization/MapCodec",
-            &format!("{}.{}", m.owner, m.name),
-        )?));
-    }
-    if m.desc == "Lcom/mojang/serialization/Codec;" && m.owner.starts_with("net/minecraft/") {
-        return Ok(Some(vm.intern(
-            "com/mojang/serialization/Codec",
-            &format!("{}.{}", m.owner, m.name),
-        )?));
-    }
     if m.desc != "Lnet/minecraft/network/codec/StreamCodec;" {
         return Ok(None);
     }
@@ -67,17 +55,6 @@ pub fn field(vm: &mut Vm, m: &Method) -> Result<Option<Value>> {
         ("net/minecraft/world/item/Item", "STREAM_CODEC") => "ITEM",
         ("net/minecraft/core/component/TypedDataComponent", "STREAM_CODEC") => "TYPED_COMPONENT",
         ("net/minecraft/resources/Identifier", "STREAM_CODEC") => "IDENTIFIER",
-        (
-            "net/minecraft/network/chat/ComponentSerialization",
-            "STREAM_CODEC" | "TRUSTED_STREAM_CODEC" | "TRUSTED_CONTEXT_FREE_STREAM_CODEC",
-        ) => "COMPONENT",
-        (
-            "net/minecraft/network/chat/ComponentSerialization",
-            "OPTIONAL_STREAM_CODEC" | "TRUSTED_OPTIONAL_STREAM_CODEC",
-        ) => "OPTIONAL_COMPONENT",
-        _ if m.owner.starts_with("net/minecraft/") => {
-            return Ok(Some(vm.intern(STREAM, &format!("{}.{}", m.owner, m.name))?));
-        }
         _ => return Ok(None),
     };
     Ok(Some(vm.intern(STREAM, tag)?))
@@ -112,13 +89,6 @@ pub fn binding(vm: &mut Vm, m: &Method, o: Value, a: &[Value]) -> Result<Option<
         (BYTEBUF, "stringUtf8", [I(max)]) if *max > 0 => {
             vm.intern(STREAM, &format!("STRING_UTF8/{max}"))?
         }
-        (BYTEBUF, "optionalTagCodec", _) => vm.intern(STREAM, "OPTIONAL_TAG")?,
-        (BYTEBUF, "tagCodec", _) => vm.intern(STREAM, "TAG")?,
-        (BYTEBUF, "compoundTagCodec", _) => vm.intern(STREAM, "COMPOUND_TAG")?,
-        (BYTEBUF, name, _) if m.desc.ends_with("Lnet/minecraft/network/codec/StreamCodec;") => {
-            vm.intern(STREAM, &format!("BYTEBUF_{name}"))?
-        }
-        (STREAM, "of" | "ofMember", _) => codec(vm, "of", a)?,
         _ => return Ok(None),
     };
     Ok(Some(v))

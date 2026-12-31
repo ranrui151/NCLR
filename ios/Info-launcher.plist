@@ -2,9 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>NSMicrophoneUsageDescription</key>
-    <string>开启语音后，按住说话或启用自由麦时，将声音发送给当前游戏服务器。</string>
-    <key>CFBundleDevelopmentRegion</key>
+	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
 	<string>NCLR</string>
@@ -35,7 +33,7 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>2.5.2</string>
+	<string>2.1.4</string>
 	<key>CFBundleSupportedPlatforms</key>
 	<array>
 		<string>iPhoneOS</string>
@@ -64,48 +62,6 @@
 			<dict>
 				<key>public.filename-extension</key>
 				<array><string>hmod</string></array>
-			</dict>
-		</dict>
-		<dict>
-			<key>UTTypeIdentifier</key>
-			<string>dev.zrxmaxlnx.fancymenu-profile</string>
-			<key>UTTypeDescription</key>
-			<string>FancyMenu Profile</string>
-			<key>UTTypeConformsTo</key>
-			<array><string>public.zip-archive</string><string>public.data</string></array>
-			<key>UTTypeTagSpecification</key>
-			<dict>
-				<key>public.filename-extension</key>
-				<array><string>fmp</string></array>
-			</dict>
-		</dict>
-	</array>
-	<key>UTExportedTypeDeclarations</key>
-	<array>
-		<dict>
-			<key>UTTypeIdentifier</key>
-			<string>dev.zrxmaxlnx.nclrpack</string>
-			<key>UTTypeDescription</key>
-			<string>NCLR 整合包</string>
-			<key>UTTypeConformsTo</key>
-			<array><string>public.zip-archive</string><string>public.data</string></array>
-			<key>UTTypeTagSpecification</key>
-			<dict>
-				<key>public.filename-extension</key>
-				<array><string>nclrpack</string></array>
-			</dict>
-		</dict>
-		<dict>
-			<key>UTTypeIdentifier</key>
-			<string>dev.zrxmaxlnx.nclrmenu</string>
-			<key>UTTypeDescription</key>
-			<string>NCLR 游戏菜单</string>
-			<key>UTTypeConformsTo</key>
-			<array><string>public.zip-archive</string><string>public.data</string></array>
-			<key>UTTypeTagSpecification</key>
-			<dict>
-				<key>public.filename-extension</key>
-				<array><string>nclrmenu</string></array>
 			</dict>
 		</dict>
 	</array>
@@ -215,6 +171,6 @@
 	<key>UIViewControllerBasedStatusBarAppearance</key>
 	<false/>
 	<key>NCLRVersionName</key>
-	<string>V2.5.2</string>
+	<string>V2.1.4</string>
 </dict>
 </plist>

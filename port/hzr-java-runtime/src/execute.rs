@@ -181,14 +181,6 @@ impl Vm {
                 target.owner = actual.to_owned();
             }
         }
-        if kind == 6
-            && let Some(v) = host.call_guest(self, &target, receiver, args)?
-        {
-            if !v.matches(sig.ret) {
-                return Err(Error::new(format!("native return mismatch {target:?}")));
-            }
-            return Ok(v);
-        }
         let mut native_parent = None;
         let mut count = 0;
         while let Some(cl) = self.classes.loaded.get(&target.owner).cloned() {
@@ -196,19 +188,8 @@ impl Vm {
             if count > 64 {
                 return Err("inheritance depth".into());
             }
-            if cl.index(&target).is_some()
-                && self
-                    .classes
-                    .is_overlay_unmodified(&target.owner, &target.name, &target.desc)
-            {
-                native_parent = None;
-                break;
-            }
             if let Some(index) = cl.index(&target) {
                 let method = &cl.file.methods[index];
-                if method.access & 0x400 != 0 {
-                    break;
-                }
                 if (method.access & 8 != 0) != (kind == 6) {
                     return Err("bad invocation kind".into());
                 }
@@ -228,14 +209,7 @@ impl Vm {
             native_parent = Some(target.clone());
         }
         // A default interface method may not occur in the class chain.
-        if (kind == 9 || kind == 5)
-            && self.classes.contains(&m.owner)
-            && target.owner != m.owner
-            && self
-                .classes
-                .file(&m.owner)
-                .is_some_and(|file| file.access & 0x0200 != 0)
-        {
+        if kind == 9 && self.classes.contains(&m.owner) && target.owner != m.owner {
             return self.invoke(host, 7, m, receiver, args);
         }
         let external = if self.classes.contains(&m.owner) {
@@ -354,315 +328,14 @@ impl Vm {
             }
         } else {
             let value = match (field.owner.as_str(), field.name.as_str()) {
-                ("java/util/Locale", _) => {
-                    let name = match field.name.as_str() {
-                        "US" => "en_US",
-                        "UK" => "en_GB",
-                        "CANADA" => "en_CA",
-                        "CANADA_FRENCH" => "fr_CA",
-                        "FRANCE" => "fr_FR",
-                        "GERMANY" => "de_DE",
-                        "JAPAN" => "ja_JP",
-                        "CHINA" | "PRC" | "SIMPLIFIED_CHINESE" => "zh_CN",
-                        "TAIWAN" | "TRADITIONAL_CHINESE" => "zh_TW",
-                        "KOREA" => "ko_KR",
-                        "ITALY" => "it_IT",
-                        "CHINESE" => "zh",
-                        "ENGLISH" => "en",
-                        "FRENCH" => "fr",
-                        "GERMAN" => "de",
-                        "ITALIAN" => "it",
-                        "JAPANESE" => "ja",
-                        "KOREAN" => "ko",
-                        "ROOT" => "",
-                        other => other,
-                    };
-                    Some(self.intern("java/util/Locale", name)?)
-                }
-                ("java/time/Duration", "ZERO") => {
-                    let value = self.alloc("java/time/Duration")?;
-                    self.set(value, "#seconds", J(0))?;
-                    self.set(value, "#nanos", I(0))?;
-                    Some(value)
-                }
-                ("java/time/Instant", "EPOCH") => {
-                    let value = self.alloc("java/time/Instant")?;
-                    self.set(value, "#seconds", J(0))?;
-                    self.set(value, "#nanos", I(0))?;
-                    Some(value)
-                }
-                ("java/util/Calendar" | "java/util/GregorianCalendar", _) => {
-                    let value = match field.name.as_str() {
-                        "ERA" => Some(0),
-                        "YEAR" => Some(1),
-                        "MONTH" => Some(2),
-                        "WEEK_OF_YEAR" => Some(3),
-                        "WEEK_OF_MONTH" => Some(4),
-                        "DATE" | "DAY_OF_MONTH" => Some(5),
-                        "DAY_OF_YEAR" => Some(6),
-                        "DAY_OF_WEEK" => Some(7),
-                        "DAY_OF_WEEK_IN_MONTH" => Some(8),
-                        "AM_PM" => Some(9),
-                        "HOUR" => Some(10),
-                        "HOUR_OF_DAY" => Some(11),
-                        "MINUTE" => Some(12),
-                        "SECOND" => Some(13),
-                        "MILLISECOND" => Some(14),
-                        "ZONE_OFFSET" => Some(15),
-                        "DST_OFFSET" => Some(16),
-                        "FIELD_COUNT" => Some(17),
-                        "SUNDAY" => Some(1),
-                        "MONDAY" => Some(2),
-                        "TUESDAY" => Some(3),
-                        "WEDNESDAY" => Some(4),
-                        "THURSDAY" => Some(5),
-                        "FRIDAY" => Some(6),
-                        "SATURDAY" => Some(7),
-                        "JANUARY" => Some(0),
-                        "FEBRUARY" => Some(1),
-                        "MARCH" => Some(2),
-                        "APRIL" => Some(3),
-                        "MAY" => Some(4),
-                        "JUNE" => Some(5),
-                        "JULY" => Some(6),
-                        "AUGUST" => Some(7),
-                        "SEPTEMBER" => Some(8),
-                        "OCTOBER" => Some(9),
-                        "NOVEMBER" => Some(10),
-                        "DECEMBER" => Some(11),
-                        "AM" => Some(0),
-                        "PM" => Some(1),
-                        _ => None,
-                    };
-                    value.map(I)
-                }
-                ("java/util/TimeZone", "SHORT") => Some(I(0)),
-                ("java/util/TimeZone", "LONG") => Some(I(1)),
-                ("java/text/DateFormat" | "java/text/SimpleDateFormat", _) => {
-                    let value = match field.name.as_str() {
-                        "ERA" => Some(0),
-                        "YEAR" => Some(1),
-                        "MONTH" => Some(2),
-                        "DATE" => Some(3),
-                        "HOUR_OF_DAY" => Some(4),
-                        "MINUTE" => Some(5),
-                        "SECOND" => Some(6),
-                        "MILLISECOND" => Some(7),
-                        "DAY_OF_WEEK" => Some(8),
-                        "DAY_OF_YEAR" => Some(9),
-                        "DAY_OF_WEEK_IN_MONTH" => Some(10),
-                        "AM_PM" => Some(11),
-                        "HOUR" => Some(12),
-                        "ZONE_OFFSET" => Some(13),
-                        "DST_OFFSET" => Some(14),
-                        "FIELD_COUNT" => Some(15),
-                        "FULL" => Some(0),
-                        "LONG" => Some(1),
-                        "MEDIUM" => Some(2),
-                        "SHORT" => Some(3),
-                        "DEFAULT" => Some(2),
-                        _ => None,
-                    };
-                    value.map(I)
-                }
-                (
-                    "java/text/DateFormat$Field",
-                    name,
-                ) if matches!(
-                    name,
-                    "ERA"
-                        | "YEAR"
-                        | "MONTH"
-                        | "DAY_OF_MONTH"
-                        | "HOUR_OF_DAY1"
-                        | "HOUR_OF_DAY0"
-                        | "MINUTE"
-                        | "SECOND"
-                        | "MILLISECOND"
-                        | "DAY_OF_WEEK"
-                        | "DAY_OF_YEAR"
-                        | "DAY_OF_WEEK_IN_MONTH"
-                        | "WEEK_OF_YEAR"
-                        | "WEEK_OF_MONTH"
-                        | "AM_PM"
-                        | "HOUR1"
-                        | "HOUR0"
-                        | "TIME_ZONE"
-                ) => {
-                    let (display, calendar_field) = match name {
-                        "ERA" => ("era", 0),
-                        "YEAR" => ("year", 1),
-                        "MONTH" => ("month", 2),
-                        "DAY_OF_MONTH" => ("day of month", 5),
-                        "HOUR_OF_DAY1" => ("hour of day 1", -1),
-                        "HOUR_OF_DAY0" => ("hour of day", 11),
-                        "MINUTE" => ("minute", 12),
-                        "SECOND" => ("second", 13),
-                        "MILLISECOND" => ("millisecond", 14),
-                        "DAY_OF_WEEK" => ("day of week", 7),
-                        "DAY_OF_YEAR" => ("day of year", 6),
-                        "DAY_OF_WEEK_IN_MONTH" => ("day of week in month", 8),
-                        "WEEK_OF_YEAR" => ("week of year", 3),
-                        "WEEK_OF_MONTH" => ("week of month", 4),
-                        "AM_PM" => ("am pm", 9),
-                        "HOUR1" => ("hour 1", -1),
-                        "HOUR0" => ("hour", 10),
-                        _ => ("time zone", -1),
-                    };
-                    let text = format!("java.text.DateFormat$Field({display})");
-                    let value = self.intern("java/text/DateFormat$Field", &text)?;
-                    if self.obj(value)?.get("#name").is_none() {
-                        let name_value = self.string(display)?;
-                        self.set(value, "#name", name_value)?;
-                        self.set(value, "#field", I(calendar_field))?;
-                    }
-                    Some(value)
+                ("java/util/Locale", "ENGLISH" | "ROOT" | "US") => {
+                    Some(self.intern("java/util/Locale", &field.name)?)
                 }
                 ("java/lang/Boolean", "TRUE" | "FALSE") => Some(standard::box_primitive(
                     self,
                     "java/lang/Boolean",
                     I((field.name == "TRUE") as i32),
                 )?),
-                (
-                    "java/nio/file/StandardOpenOption"
-                    | "java/nio/file/StandardCopyOption"
-                    | "java/nio/file/LinkOption"
-                    | "java/nio/file/StandardWatchEventKinds"
-                    | "java/nio/file/attribute/PosixFilePermission"
-                    | "java/nio/file/FileVisitResult"
-                    | "java/nio/file/FileVisitOption"
-                    | "java/nio/file/AccessMode"
-                    | "java/nio/ByteOrder"
-                    | "java/nio/channels/FileChannel$MapMode",
-                    _,
-                ) => Some(self.intern(&field.owner, &field.name)?),
-                ("java/nio/charset/StandardCharsets", _) => {
-                    let name = match field.name.as_str() {
-                        "UTF_8" => "UTF-8",
-                        "ISO_8859_1" => "ISO-8859-1",
-                        "US_ASCII" => "US-ASCII",
-                        "UTF_16" => "UTF-16",
-                        "UTF_16BE" => "UTF-16BE",
-                        "UTF_16LE" => "UTF-16LE",
-                        _ => field.name.as_str(),
-                    };
-                    Some(self.intern("java/nio/charset/Charset", name)?)
-                }
-                ("java/io/File", "separator") => Some(self.string("/")?),
-                ("java/io/File", "pathSeparator") => Some(self.string(":")?),
-                ("java/lang/System", "out" | "err") => {
-                    let stream = self.alloc("java/io/PrintStream")?;
-                    let name = self.string(&field.name)?;
-                    self.set(stream, "#stream", name)?;
-                    Some(stream)
-                }
-                ("java/lang/System", "in") => Some(self.alloc("java/io/InputStream")?),
-                ("java/lang/Integer", "MAX_VALUE") => Some(I(i32::MAX)),
-                ("java/lang/Integer", "MIN_VALUE") => Some(I(i32::MIN)),
-                ("java/lang/Integer", "SIZE") => Some(I(32)),
-                ("java/lang/Integer", "BYTES") => Some(I(4)),
-                ("java/lang/Long", "MAX_VALUE") => Some(J(i64::MAX)),
-                ("java/lang/Long", "MIN_VALUE") => Some(J(i64::MIN)),
-                ("java/lang/Long", "SIZE") => Some(I(64)),
-                ("java/lang/Long", "BYTES") => Some(I(8)),
-                ("java/lang/Short", "MAX_VALUE") => Some(I(i16::MAX as i32)),
-                ("java/lang/Short", "MIN_VALUE") => Some(I(i16::MIN as i32)),
-                ("java/lang/Short", "SIZE") => Some(I(16)),
-                ("java/lang/Short", "BYTES") => Some(I(2)),
-                ("java/lang/Byte", "MAX_VALUE") => Some(I(i8::MAX as i32)),
-                ("java/lang/Byte", "MIN_VALUE") => Some(I(i8::MIN as i32)),
-                ("java/lang/Byte", "SIZE") => Some(I(8)),
-                ("java/lang/Byte", "BYTES") => Some(I(1)),
-                ("java/lang/Character", "MAX_VALUE") => Some(I(0xFFFF)),
-                ("java/lang/Character", "MIN_VALUE") => Some(I(0)),
-                ("java/lang/Character", "MAX_CODE_POINT") => Some(I(0x10FFFF)),
-                ("java/lang/Character", "MIN_CODE_POINT") => Some(I(0)),
-                ("java/lang/Character", "MIN_SUPPLEMENTARY_CODE_POINT") => Some(I(0x10000)),
-                ("java/lang/Character", "MIN_HIGH_SURROGATE") => Some(I(0xD800)),
-                ("java/lang/Character", "MAX_HIGH_SURROGATE") => Some(I(0xDBFF)),
-                ("java/lang/Character", "MIN_LOW_SURROGATE") => Some(I(0xDC00)),
-                ("java/lang/Character", "MAX_LOW_SURROGATE") => Some(I(0xDFFF)),
-                ("java/lang/Character", "MIN_SURROGATE") => Some(I(0xD800)),
-                ("java/lang/Character", "MAX_SURROGATE") => Some(I(0xDFFF)),
-                ("java/lang/Character", "SURROGATE_MIN") => Some(I(0xD800)),
-                ("java/lang/Character", "SURROGATE_MAX") => Some(I(0xDFFF)),
-                ("java/lang/Character", "SIZE") => Some(I(16)),
-                ("java/lang/Character", "BYTES") => Some(I(2)),
-                ("java/lang/Double", "MAX_VALUE") => Some(D(f64::MAX)),
-                ("java/lang/Double", "MIN_VALUE") => Some(D(f64::MIN_POSITIVE)),
-                ("java/lang/Double", "MIN_NORMAL") => Some(D(f64::MIN_POSITIVE)),
-                ("java/lang/Double", "POSITIVE_INFINITY") => Some(D(f64::INFINITY)),
-                ("java/lang/Double", "NEGATIVE_INFINITY") => Some(D(f64::NEG_INFINITY)),
-                ("java/lang/Double", "NaN") => Some(D(f64::NAN)),
-                ("java/lang/Double", "MAX_EXPONENT") => Some(I(1023)),
-                ("java/lang/Double", "MIN_EXPONENT") => Some(I(-1022)),
-                ("java/lang/Double", "SIZE") => Some(I(64)),
-                ("java/lang/Double", "BYTES") => Some(I(8)),
-                ("java/lang/Float", "MAX_VALUE") => Some(F(f32::MAX)),
-                ("java/lang/Float", "MIN_VALUE") => Some(F(f32::MIN_POSITIVE)),
-                ("java/lang/Float", "MIN_NORMAL") => Some(F(f32::MIN_POSITIVE)),
-                ("java/lang/Float", "POSITIVE_INFINITY") => Some(F(f32::INFINITY)),
-                ("java/lang/Float", "NEGATIVE_INFINITY") => Some(F(f32::NEG_INFINITY)),
-                ("java/lang/Float", "NaN") => Some(F(f32::NAN)),
-                ("java/lang/Float", "MAX_EXPONENT") => Some(I(127)),
-                ("java/lang/Float", "MIN_EXPONENT") => Some(I(-126)),
-                ("java/lang/Float", "SIZE") => Some(I(32)),
-                ("java/lang/Float", "BYTES") => Some(I(4)),
-                ("java/lang/Integer", "TYPE") => Some(self.intern("java/lang/Class", "int")?),
-                ("java/lang/Long", "TYPE") => Some(self.intern("java/lang/Class", "long")?),
-                ("java/lang/Short", "TYPE") => Some(self.intern("java/lang/Class", "short")?),
-                ("java/lang/Byte", "TYPE") => Some(self.intern("java/lang/Class", "byte")?),
-                ("java/lang/Character", "TYPE") => Some(self.intern("java/lang/Class", "char")?),
-                ("java/lang/Boolean", "TYPE") => Some(self.intern("java/lang/Class", "boolean")?),
-                ("java/lang/Float", "TYPE") => Some(self.intern("java/lang/Class", "float")?),
-                ("java/lang/Double", "TYPE") => Some(self.intern("java/lang/Class", "double")?),
-                ("java/lang/Void", "TYPE") => Some(self.intern("java/lang/Class", "void")?),
-                ("java/lang/Math", "PI") => Some(D(std::f64::consts::PI)),
-                ("java/lang/Math", "E") => Some(D(std::f64::consts::E)),
-                ("java/util/regex/Pattern", "UNIX_LINES") => Some(I(1)),
-                ("java/util/regex/Pattern", "CASE_INSENSITIVE") => Some(I(2)),
-                ("java/util/regex/Pattern", "COMMENTS") => Some(I(4)),
-                ("java/util/regex/Pattern", "MULTILINE") => Some(I(8)),
-                ("java/util/regex/Pattern", "LITERAL") => Some(I(16)),
-                ("java/util/regex/Pattern", "DOTALL") => Some(I(32)),
-                ("java/util/regex/Pattern", "UNICODE_CASE") => Some(I(64)),
-                ("java/util/regex/Pattern", "CANON_EQ") => Some(I(128)),
-                ("java/util/regex/Pattern", "UNICODE_CHARACTER_CLASS") => Some(I(256)),
-                ("java/lang/Thread$State", _) => Some(self.intern("java/lang/Thread$State", &field.name)?),
-                ("java/math/RoundingMode", _) => Some(self.intern("java/math/RoundingMode", &field.name)?),
-                ("java/util/concurrent/TimeUnit", _) => Some(self.intern("java/util/concurrent/TimeUnit", &field.name)?),
-                ("java/util/Collections", "EMPTY_LIST" | "EMPTY_SET" | "EMPTY_MAP") => {
-                    let class = match field.name.as_str() {
-                        "EMPTY_LIST" => "java/util/List",
-                        "EMPTY_SET" => "java/util/Set",
-                        _ => "java/util/Map",
-                    };
-                    let value = self.alloc(class)?;
-                    self.set(value, "#immutable", I(1))?;
-                    Some(value)
-                }
-                ("java/util/zip/Deflater", _) => match field.name.as_str() {
-                    "DEFLATED" => Some(I(8)),
-                    "NO_COMPRESSION" => Some(I(0)),
-                    "BEST_SPEED" => Some(I(1)),
-                    "BEST_COMPRESSION" => Some(I(9)),
-                    "DEFAULT_COMPRESSION" => Some(I(-1)),
-                    "DEFAULT_STRATEGY" => Some(I(0)),
-                    "FILTERED" => Some(I(1)),
-                    "HUFFMAN_ONLY" => Some(I(2)),
-                    "FIXED" => Some(I(3)),
-                    _ => None,
-                },
-                ("java/util/zip/Inflater", _) => match field.name.as_str() {
-                    "DEFAULT_COMPRESSION" => Some(I(-1)),
-                    "FILTERED" => Some(I(1)),
-                    "HUFFMAN_ONLY" => Some(I(2)),
-                    "FIXED" => Some(I(3)),
-                    _ => None,
-                },
-                ("java/util/zip/ZipEntry" | "java/util/zip/ZipOutputStream", "STORED") => Some(I(0)),
-                ("java/util/zip/ZipEntry" | "java/util/zip/ZipOutputStream", "DEFLATED") => Some(I(8)),
-                ("java/util/zip/GZIPInputStream", "GZIP_MAGIC") => Some(I(0x8B1F)),
                 _ => host.get_static(self, field)?,
             };
             if let Some(v) = value {
@@ -675,13 +348,7 @@ impl Vm {
             field.owner, field.name, field.desc
         )))
     }
-    fn dynamic(
-        &mut self,
-        host: &mut dyn Bindings,
-        cl: &Class,
-        n: usize,
-        stack: &mut Vec<Value>,
-    ) -> Result<()> {
+    fn dynamic(&mut self, cl: &Class, n: usize, stack: &mut Vec<Value>) -> Result<()> {
         let (name, desc, b) = cl.dynamic(n)?;
         let sig = Signature::parse(&desc)?;
         let (_, bootstrap) = cl.handle(b.method)?;
@@ -758,161 +425,6 @@ impl Vm {
                     }
                 }
                 self.string(&result)?
-            }
-            ("java/lang/runtime/ObjectMethods", "bootstrap") => {
-                let class_name = cl.class(*b.arguments.first().ok_or("missing record class")?)?;
-                let names = cf::string_constant(
-                    &cl.file.constants,
-                    *b.arguments.get(1).ok_or("missing record names")?,
-                )
-                .ok_or("invalid record names")?;
-                let components: Vec<&str> = if names.is_empty() {
-                    Vec::new()
-                } else {
-                    names.split(';').collect()
-                };
-                let mut getters = Vec::new();
-                for index in 0..components.len() {
-                    let handle = *b
-                        .arguments
-                        .get(2 + index)
-                        .ok_or("missing record getter")?;
-                    let (handle_kind, getter) = cl.handle(handle)?;
-                    let getter = if matches!(handle_kind, 1 | 2) {
-                        Method::new(
-                            &getter.owner,
-                            &getter.name,
-                            &format!("(){}", getter.desc),
-                        )
-                    } else {
-                        getter.clone()
-                    };
-                    getters.push((handle_kind, getter));
-                }
-                let receiver = *args.first().ok_or("missing record receiver")?;
-                match name.as_str() {
-                    "toString" => {
-                        let simple = class_name
-                            .rsplit('/')
-                            .next()
-                            .unwrap_or(&class_name)
-                            .rsplit('$')
-                            .next()
-                            .unwrap_or(&class_name);
-                        let mut parts = Vec::new();
-                        for (component, (handle_kind, getter)) in components.iter().zip(&getters) {
-                            let value = if *handle_kind == 2 {
-                                self.call_static(host, getter, &[])?
-                            } else {
-                                self.call(host, receiver, getter, &[])?
-                            };
-                            let text = standard::value_to_string(self, host, value)?;
-                            parts.push(format!("{component}={text}"));
-                        }
-                        self.string(&format!("{simple}[{}]", parts.join(", ")))?
-                    }
-                    "equals" => {
-                        let other = *args.get(1).ok_or("missing record argument")?;
-                        let equal = if other == Null {
-                            false
-                        } else if !self.is_instance(host, other, &class_name) {
-                            false
-                        } else {
-                            let mut equal = true;
-                            for (handle_kind, getter) in &getters {
-                                let left = if *handle_kind == 2 {
-                                    self.call_static(host, getter, &[])?
-                                } else {
-                                    self.call(host, receiver, getter, &[])?
-                                };
-                                let right = if *handle_kind == 2 {
-                                    self.call_static(host, getter, &[])?
-                                } else {
-                                    self.call(host, other, getter, &[])?
-                                };
-                                if !standard::equals_value(self, host, left, right)? {
-                                    equal = false;
-                                    break;
-                                }
-                            }
-                            equal
-                        };
-                        I(equal as i32)
-                    }
-                    "hashCode" => {
-                        let mut result: i32 = 0;
-                        for (handle_kind, getter) in &getters {
-                            let value = if *handle_kind == 2 {
-                                self.call_static(host, getter, &[])?
-                            } else {
-                                self.call(host, receiver, getter, &[])?
-                            };
-                            let hash = standard::hash_value(self, host, value)?;
-                            result = result.wrapping_mul(31).wrapping_add(hash);
-                        }
-                        I(result)
-                    }
-                    _ => return Err(Error::new(format!("unsupported record method {name}"))),
-                }
-            }
-            ("java/lang/runtime/SwitchBootstraps", "typeSwitch") => {
-                let selector = *args.first().ok_or("missing switch selector")?;
-                let restart = args
-                    .get(1)
-                    .and_then(|v| v.int().ok())
-                    .unwrap_or(0)
-                    .max(0) as usize;
-                if selector == Null {
-                    return {
-                        stack.truncate(start);
-                        stack.push(I(-1));
-                        Ok(())
-                    };
-                }
-                let mut result = b.arguments.len() as i32;
-                for (index, &argument) in b.arguments.iter().enumerate().skip(restart) {
-                    let class_name = cl.class(argument)?;
-                    if self.is_instance(host, selector, &class_name) {
-                        result = index as i32;
-                        break;
-                    }
-                }
-                I(result)
-            }
-            ("java/lang/runtime/SwitchBootstraps", "enumSwitch") => {
-                let selector = *args.first().ok_or("missing switch selector")?;
-                let restart = args
-                    .get(1)
-                    .and_then(|v| v.int().ok())
-                    .unwrap_or(0)
-                    .max(0) as usize;
-                let selector_name = if selector == Null {
-                    None
-                } else {
-                    let kind = self.kind(selector)?.to_owned();
-                    let method = Method::new(&kind, "name", "()Ljava/lang/String;");
-                    match self.call(host, selector, &method, &[]) {
-                        Ok(value) => self.text(value).ok().map(str::to_owned),
-                        Err(_) => None,
-                    }
-                };
-                if selector == Null {
-                    return {
-                        stack.truncate(start);
-                        stack.push(I(-1));
-                        Ok(())
-                    };
-                }
-                let mut result = b.arguments.len() as i32;
-                for (index, &argument) in b.arguments.iter().enumerate().skip(restart) {
-                    if let Some(label) = cf::string_constant(&cl.file.constants, argument)
-                        && selector_name.as_deref() == Some(label.as_str())
-                    {
-                        result = index as i32;
-                        break;
-                    }
-                }
-                I(result)
             }
             _ => return Err(Error::new(format!("unsupported bootstrap {bootstrap:?}"))),
         };
@@ -1083,17 +595,6 @@ impl Vm {
                 }
             }
             0xa7 | 0xc8 => f.pc = n,
-            0xa8 | 0xc9 => {
-                f.stack.push(I(f.pc as i32));
-                f.pc = n;
-            }
-            0xa9 => {
-                let address = f.locals[n].int()?;
-                if address < 0 || address as usize >= body.ops.len() {
-                    return Err("invalid return address".into());
-                }
-                f.pc = address as usize;
-            }
             0xaa | 0xab => {
                 let k = f.pop()?.int()?;
                 let cases = &body.cases[extra as usize];
@@ -1157,7 +658,7 @@ impl Vm {
                     f.stack.push(v);
                 }
             }
-            0xba => self.dynamic(host, cl, n, &mut f.stack)?,
+            0xba => self.dynamic(cl, n, &mut f.stack)?,
             0xbb => {
                 let class = cl.class(n)?;
                 self.initialize(host, &class)?;
@@ -1204,12 +705,6 @@ impl Vm {
                 } else {
                     Error::thrown(o, self.kind(o)?)
                 });
-            }
-            0xc2 | 0xc3 => {
-                let o = f.pop()?;
-                if o == Null {
-                    return Err(self.exception("java/lang/NullPointerException"));
-                }
             }
             0xc0 | 0xc1 => {
                 let v = f.pop()?;

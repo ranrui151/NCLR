@@ -222,7 +222,7 @@ impl Metadata {
 // only JSON whitespace inside strings, leaving structural syntax untouched.
 // Reparse the whole document and still apply every normal metadata check.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn loader_json(data: &[u8]) -> Option<Value> {
+fn loader_json(data: &[u8]) -> Option<Value> {
     let data = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
     if let Ok(value) = serde_json::from_slice(data) {
         return Some(value);
@@ -538,17 +538,8 @@ fn matches_version(predicate: &str, installed: &str) -> bool {
     })
 }
 
-#[derive(Clone, Serialize)]
-pub(super) struct DependencyIssue {
-    id: String,
-    required: Vec<String>,
-    installed: Vec<String>,
-    incompatible: bool,
-}
-
 #[derive(Default)]
 struct Inventory {
-    issues: BTreeMap<String, DependencyIssue>,
     loaded: BTreeSet<String>,
     protocols: BTreeMap<String, Protocol>,
     excluded: BTreeMap<String, String>,
@@ -567,9 +558,8 @@ fn resolve(mods: Vec<Metadata>) -> Inventory {
 pub(super) fn exclusions(
     mods: Vec<Metadata>,
     profile: horizon_mod_package::mod_list::JavaProfile,
-) -> (BTreeMap<String, String>, BTreeMap<String, DependencyIssue>) {
-    let inventory = resolve_for(mods, Some(profile));
-    (inventory.excluded, inventory.issues)
+) -> BTreeMap<String, String> {
+    resolve_for(mods, Some(profile)).excluded
 }
 
 fn resolve_for(
@@ -630,10 +620,9 @@ fn resolve_for(
                             dep.alternatives.join(" 或 "),
                             v.join(", ")
                         ),
-                        None => format!("缺少依赖 {} {}，请启用或重新导入对应 JAR", dep.id, dep.alternatives.join(" 或 ")),
+                        None => format!("缺少依赖 {}，请启用或重新导入对应 JAR", dep.id),
                     },
-                    (Kind::Breaks, true) => format!("与 {} {} 不兼容，当前版本 {}", dep.id,
-                        dep.alternatives.join(" 或 "), targets.unwrap().join(", ")),
+                    (Kind::Breaks, true) => format!("与 {} 不兼容", dep.id),
                     (Kind::Conflicts, true) | (Kind::Recommends, false) => {
                         log::debug!(
                             "Fabric {}: advisory dependency {} {:?}",
@@ -645,12 +634,6 @@ fn resolve_for(
                     }
                     _ => continue,
                 };
-                inventory.issues.insert(id.clone(), DependencyIssue {
-                    id: dep.id.clone(),
-                    required: dep.alternatives.clone(),
-                    installed: targets.into_iter().flatten().map(|s| s.to_string()).collect(),
-                    incompatible: dep.kind == Kind::Breaks,
-                });
                 failed.push((id.clone(), reason));
                 break;
             }

@@ -26,18 +26,11 @@ def tables(path):
     return blocks
 
 
-def write_report(source, output, jars=None):
+def write_report(source, output):
     blocks = tables(source)
     if sum(k.startswith("minecraft:") for k in blocks) != 1060:
         raise ValueError("Expected the 1.21.1 vanilla block prefix")
-    report = {"protocol": 767, "blocks": blocks}
-    if jars is not None:
-        hashes = sorted(hashlib.sha256(p.read_bytes()).hexdigest() for p in jars.glob("*.jar")
-                        if p.is_file() and not p.name.startswith("."))
-        if not 1 <= len(hashes) <= 1024 or len(set(hashes)) != len(hashes):
-            raise ValueError("Expected 1–1024 distinct original JARs")
-        report["sources"] = hashes
-    data = json.dumps(report, separators=(",", ":"),
+    data = json.dumps({"protocol": 767, "blocks": blocks}, separators=(",", ":"),
                       sort_keys=True).encode()
     if len(data) > 2**20:
         raise ValueError("State report exceeds 1 MiB")
@@ -80,11 +73,5 @@ if __name__ == "__main__":
     parser.add_argument("action", choices=["pack", "vanilla", "exporter"])
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--jars", type=Path, help="bind the report to this exact set of original JARs")
     args = parser.parse_args()
-    if args.jars is not None:
-        if args.action != "pack":
-            parser.error("--jars requires pack")
-        write_report(args.source, args.output, args.jars)
-    else:
-        {"pack": write_report, "vanilla": vanilla, "exporter": exporter}[args.action](args.source, args.output)
+    {"pack": write_report, "vanilla": vanilla, "exporter": exporter}[args.action](args.source, args.output)

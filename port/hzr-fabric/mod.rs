@@ -27,27 +27,6 @@ pub fn duck_appearance(variant: u8, baby: bool) -> (&'static str, &'static str) 
     }
 }
 
-fn check_overlay_class(size: usize, indexed: usize) -> std::result::Result<(), String> {
-    if size > 512 * 1024 || indexed >= 4096 {
-        return Err("vanilla overlay class size or count limit exceeded".into());
-    }
-    Ok(())
-}
-
-fn encode_overlay(
-    overlay: &std::collections::BTreeMap<String, Vec<(String, String)>>,
-) -> std::result::Result<Vec<u8>, String> {
-    if overlay.len() > 256 || overlay.values().any(|methods| methods.len() > 4096) {
-        return Err("vanilla overlay class or method limit exceeded".into());
-    }
-    let data = serde_json::to_vec(overlay).map_err(|e| e.to_string())?;
-    if data.len() > 512 * 1024 {
-        return Err("oversized vanilla overlay index".into());
-    }
-    Ok(data)
-}
-
-
 pub const MAX_JAR: usize = 256 * 1024 * 1024;
 // Registration order observed on the unmodified 5.0.1 Fabric server.
 pub const DUCK_ITEMS: [(&str, &str); 6] = [
@@ -109,35 +88,16 @@ fn check_jar_size(size: u64) -> std::result::Result<(), String> {
 /// growth during import without doubling a large input buffer.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn convert_file(path: &std::path::Path) -> std::result::Result<(String, Vec<u8>), String> {
-    convert_file_with_client(path, None)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub fn convert_file_with_client(
-    path: &std::path::Path,
-    client_jar: Option<&std::path::Path>,
-) -> std::result::Result<(String, Vec<u8>), String> {
     use std::io::Read;
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let size = file.metadata().map_err(|e| e.to_string())?.len();
-    let extension = path.extension().and_then(|s| s.to_str()).unwrap_or("");
-    let report = extension.eq_ignore_ascii_case("tsv");
-    let declaration = extension.eq_ignore_ascii_case("json");
-    let profile = horizon_mod_package::mod_list::java_native_profile();
-    if report || declaration {
-        use horizon_mod_package::mod_list::JavaProfile;
-        if report && profile != Some(JavaProfile::V1_21_1) {
+    let report = path.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("tsv"));
+    if report {
+        use horizon_mod_package::mod_list::{JavaProfile, java_native_profile};
+        if java_native_profile() != Some(JavaProfile::V1_21_1) {
             return Err("方块状态表需要 Java Native Server · 1.21.1。".into());
         }
-        if declaration && profile.is_none() {
-            return Err("方块状态声明需要 Java Native Server · 26.3 或 1.21.1。".into());
-        }
-        if report && size > 2 << 20 {
-            return Err("状态表文件不能超过 2 MiB。".into());
-        }
-        if declaration && size > state_decl::MAX_FILE as u64 {
-            return Err("方块状态声明文件不能超过 1 MiB。".into());
-        }
+        if size > 2 << 20 { return Err("状态表文件不能超过 2 MiB。".into()); }
     }
     check_jar_size(size)?;
     let mut bytes = Vec::new();
@@ -150,107 +110,12 @@ pub fn convert_file_with_client(
     if bytes.len() as u64 != size {
         return Err("导入期间 JAR 文件大小发生变化，请重试。".into());
     }
-    if report {
-        layouts::package_report(&bytes)
-    } else if declaration {
-        state_decl::package_declaration(
-            &bytes,
-            profile.ok_or("方块状态声明需要 Java Native Server。")?,
-        )
-    } else {
-        convert_with_vanilla(&bytes, vanilla_targets(&bytes, client_jar).as_ref())
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn vanilla_targets(
-    bytes: &[u8],
-    client_jar: Option<&std::path::Path>,
-) -> Option<std::collections::BTreeMap<String, Vec<u8>>> {
-    client_jar.filter(|path| path.is_file())
-        .and_then(|path| collect_vanilla_targets(bytes, path).ok())
-        .filter(|targets| !targets.is_empty())
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn collect_vanilla_targets(
-    mod_bytes: &[u8],
-    client_jar: &std::path::Path,
-) -> std::result::Result<std::collections::BTreeMap<String, Vec<u8>>, String> {
-    use std::collections::{BTreeMap, BTreeSet};
-    use std::io::{Cursor, Read};
-    use zip::ZipArchive;
-    const MAX_TARGETS: usize = 256;
-    const MAX_TARGET_BYTES: usize = 4 * 1024 * 1024;
-    let mut map = BTreeMap::new();
-    let mut jar = ZipArchive::new(Cursor::new(mod_bytes)).map_err(|e| e.to_string())?;
-    let Some((_, manifest)) = mod_protocol::read_manifest(&mut jar)? else {
-        return Ok(map);
-    };
-    let configs = read_mixin_configs(std::slice::from_mut(&mut jar), &manifest);
-    if configs.is_empty() {
-        return Ok(map);
-    }
-    let mut targets = BTreeSet::new();
-    for config in &configs {
-        for name in config.mixins.iter().chain(&config.client) {
-            let Ok(entry) = jar.by_name(&format!("{name}.class")) else {
-                continue;
-            };
-            if entry.size() > 512 * 1024 {
-                continue;
-            }
-            let mut bytes = Vec::new();
-            if entry.take(512 * 1024 + 1).read_to_end(&mut bytes).is_err()
-                || bytes.len() > 512 * 1024
-            {
-                continue;
-            }
-            if let Ok(names) = hzr_java_runtime::mixin::target_names_with_refmap(
-                &bytes,
-                config.reference_map.as_ref(),
-            ) {
-                targets.extend(names);
-            }
-        }
-    }
-    if targets.is_empty() {
-        return Ok(map);
-    }
-    let file = std::fs::File::open(client_jar).map_err(|e| e.to_string())?;
-    let mut client = ZipArchive::new(file).map_err(|e| e.to_string())?;
-    let mut total = 0usize;
-    for target in targets.into_iter().take(MAX_TARGETS) {
-        let Ok(entry) = client.by_name(&format!("{target}.class")) else {
-            continue;
-        };
-        let size = entry.size() as usize;
-        if size > 512 * 1024 || total + size > MAX_TARGET_BYTES {
-            continue;
-        }
-        let mut bytes = Vec::with_capacity(size);
-        if entry.take(size as u64 + 1).read_to_end(&mut bytes).is_err()
-            || bytes.len() != size
-        {
-            continue;
-        }
-        total += size;
-        map.insert(target, bytes);
-    }
-    Ok(map)
+    if report { layouts::package_report(&bytes) } else { convert(&bytes) }
 }
 
 /// Only exact audited archives use dedicated profiles.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn convert(bytes: &[u8]) -> std::result::Result<(String, Vec<u8>), String> {
-    convert_with_vanilla(bytes, None)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub fn convert_with_vanilla(
-    bytes: &[u8],
-    vanilla: Option<&std::collections::BTreeMap<String, Vec<u8>>>,
-) -> std::result::Result<(String, Vec<u8>), String> {
     use serde_json::{Map, Value};
     use sha2::{Digest, Sha256};
     use std::io::{Cursor, Write};
@@ -275,11 +140,10 @@ pub fn convert_with_vanilla(
                 &DUCK_ITEMS,
                 &["ar_sa", "en_us", "es_es"],
             ),
-            _ => return convert_generic_with_vanilla(
+            _ => return convert_generic(
                 bytes,
                 horizon_mod_package::mod_list::java_native_profile()
                     .unwrap_or(horizon_mod_package::mod_list::JavaProfile::V26_3),
-                vanilla,
             ),
         };
     if horizon_mod_package::mod_list::java_native_profile()
@@ -390,96 +254,9 @@ capabilities = ["registries"]
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn read_zip_entry<R: std::io::Read + std::io::Seek>(
-    archive: &mut zip::ZipArchive<R>,
-    name: &str,
-    budget: &mut usize,
-    max_size: usize,
-) -> Option<Vec<u8>> {
-    use std::io::Read;
-    let entry = archive.by_name(name).ok()?;
-    let size = usize::try_from(entry.size()).ok()?;
-    if size > max_size || size > *budget {
-        return None;
-    }
-    *budget -= size;
-    let mut data = Vec::with_capacity(size);
-    if entry.take((size + 1) as u64).read_to_end(&mut data).is_err()
-        || data.len() != size
-    {
-        return None;
-    }
-    Some(data)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn read_mixin_configs<R: std::io::Read + std::io::Seek>(
-    archives: &mut [zip::ZipArchive<R>],
-    manifest: &serde_json::Value,
-) -> Vec<hzr_java_runtime::mixin::MixinConfig> {
-    let Some(list) = manifest.get("mixins").and_then(serde_json::Value::as_array) else {
-        return Vec::new();
-    };
-    let mut configs = Vec::new();
-    let mut budget = 2 * 1024 * 1024usize;
-    for entry in list.iter().take(128) {
-        if entry.get("environment").and_then(serde_json::Value::as_str) == Some("server") {
-            continue;
-        }
-        let Some(file) = entry
-            .as_str()
-            .or_else(|| entry.get("config").and_then(serde_json::Value::as_str))
-        else {
-            continue;
-        };
-        if file.len() > 256 || file.starts_with('/') || file.contains("..") {
-            continue;
-        }
-        let mut config_data = None;
-        for archive in archives.iter_mut() {
-            if let Some(data) = read_zip_entry(archive, file, &mut budget, 256 * 1024) {
-                config_data = Some(data);
-                break;
-            }
-        }
-        let Some(data) = config_data else {
-            continue;
-        };
-        let Some(value) = mod_protocol::loader_json(&data) else {
-            continue;
-        };
-        if let Ok(mut config) = hzr_java_runtime::mixin::parse_config(file, &value) {
-            if let Some(refmap) = config.refmap.clone() {
-                for archive in archives.iter_mut() {
-                    if let Some(data) =
-                        read_zip_entry(archive, &refmap, &mut budget, 1024 * 1024)
-                    {
-                        if let Ok(map) = hzr_java_runtime::mixin::ReferenceMap::parse(&data) {
-                            config.reference_map = Some(map);
-                            break;
-                        }
-                    }
-                }
-            }
-            configs.push(config);
-        }
-    }
-    configs
-}
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
 fn convert_generic(
     bytes: &[u8],
     profile: horizon_mod_package::mod_list::JavaProfile,
-) -> std::result::Result<(String, Vec<u8>), String> {
-    convert_generic_with_vanilla(bytes, profile, None)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn convert_generic_with_vanilla(
-    bytes: &[u8],
-    profile: horizon_mod_package::mod_list::JavaProfile,
-    vanilla: Option<&std::collections::BTreeMap<String, Vec<u8>>>,
 ) -> std::result::Result<(String, Vec<u8>), String> {
     use sha2::{Digest, Sha256};
     use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -538,7 +315,6 @@ fn convert_generic_with_vanilla(
         .as_ref()
         .and_then(|(_, value)| hzr_fabric_runtime::Entrypoints::read(value));
     let mut runtime_classes = Vec::new();
-    let mut class_images = BTreeMap::new();
     let mut class_names = HashSet::new();
     let mut class_budget = 16 * 1024 * 1024u64;
     let mut class_count = 0;
@@ -557,17 +333,7 @@ fn convert_generic_with_vanilla(
         None
     };
     let mut sources = nested::archives(jar, &children, MAX_ENTRIES)?;
-    let mut mixins = BTreeMap::new();
-    let mut mixin_budget = 2 * 1024 * 1024;
-    let mut complete = profile == JavaProfile::V1_21_1;
     for (source, jar) in sources.iter_mut().enumerate() {
-        if complete {
-            if let Some(index) = local_states::mixins(jar, &mut mixin_budget) {
-                mixins.extend(index);
-            } else {
-                complete = false;
-            }
-        }
         for index in 0..jar.len() {
             let entry = jar.by_index_raw(index).map_err(|e| e.to_string())?;
             if entry.is_dir() {
@@ -575,7 +341,6 @@ fn convert_generic_with_vanilla(
             }
             let name = entry.name().map_err(|e| e.to_string())?.into_owned();
             if name.contains("/nclr/fabric_runtime/") || name.ends_with(layouts::REPORT)
-                || name.ends_with(state_decl::FILE)
                 || name.ends_with(semantic::ORIGIN)
                 || (source != 0 && !name.ends_with(".class") && !nested::model_asset(&name))
             {
@@ -587,7 +352,7 @@ fn convert_generic_with_vanilla(
                     continue;
                 }
                 class_count += 1;
-                if entry.size() > class_budget.min(512 * 1024) || class_count > 4096 {
+                if entry.size() > class_budget.min(256 * 1024) || class_count > 4096 {
                     continue;
                 }
                 let size = entry.size();
@@ -613,11 +378,8 @@ fn convert_generic_with_vanilla(
                             .is_some_and(|v| matches!(v, [0, 0, 0, 45..=70]))
                         && let Ok(binary) = hzr_java_runtime::Classes::default().insert(&class)
                         && name.strip_suffix(".class") == Some(&binary)
-                        && class_names.insert(binary.clone())
+                        && class_names.insert(binary)
                     {
-                        if source == 0 {
-                            class_images.insert(binary, class.clone());
-                        }
                         runtime_classes.push(Resource {
                             source,
                             index,
@@ -730,26 +492,13 @@ fn convert_generic_with_vanilla(
         .map_err(|e| e.to_string())?;
     out.write_all(manifest.as_bytes())
         .map_err(|e| e.to_string())?;
-    // Resource-only archives also need a verifiable source for a full reload.
-    {
+    if let Some(data) = protocol {
         let source = serde_json::to_vec(&serde_json::json!({
             "sha256": digest, "class_files": class_count, "retained": runtime_classes.len()
         })).map_err(|e| e.to_string())?;
         expanded += source.len() as u64;
         out.start_file(format!("assets/{id}{}", semantic::ORIGIN), opts).map_err(|e| e.to_string())?;
         out.write_all(&source).map_err(|e| e.to_string())?;
-    }
-    if let Some(data) = protocol {
-        // A complete empty index excludes server-only and undeclared mixins.
-        // Asset-only archives have no candidate classes or runtime metadata.
-        if complete && class_count > 0 {
-            let bytes = serde_json::to_vec(&mixins).map_err(|e| e.to_string())?;
-            if bytes.len() <= 512*1024 {
-                expanded += bytes.len() as u64;
-                out.start_file(format!("assets/{id}{}",local_states::MIXINS),opts).map_err(|e|e.to_string())?;
-                out.write_all(&bytes).map_err(|e|e.to_string())?;
-            }
-        }
         expanded += data.len() as u64;
         out.start_file(mod_protocol::path(&id), opts)
             .map_err(|e| e.to_string())?;
@@ -789,8 +538,6 @@ fn convert_generic_with_vanilla(
         }
     }
     let mut runtime_enabled = false;
-    let mut vanilla_runtime: Vec<(String, Vec<u8>)> = Vec::new();
-    let mut vanilla_overlay: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
     if let Some(mut entrypoints) = entries.filter(|e| {
         e.main
             .iter()
@@ -823,107 +570,6 @@ fn convert_generic_with_vanilla(
         runtime_enabled = true;
     } else if profile != JavaProfile::V1_21_1 {
         runtime_classes.clear();
-    }
-    if runtime_enabled
-        && let Some((_, manifest)) = &meta
-    {
-        let configs = read_mixin_configs(&mut sources, manifest);
-        if !configs.is_empty() {
-            let mut vanilla_originals: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-            if let Some(vanilla) = vanilla {
-                let mut targets = BTreeSet::new();
-                for config in &configs {
-                    for name in config.mixins.iter().chain(&config.client) {
-                        if let Some(bytes) = class_images.get(name) {
-                            if let Ok(names) =
-                                hzr_java_runtime::mixin::target_names_with_refmap(
-                                    bytes,
-                                    config.reference_map.as_ref(),
-                                )
-                            {
-                                for target in names {
-                                    if !class_images.contains_key(&target) {
-                                        targets.insert(target);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                let mut budget = class_budget.min(4 * 1024 * 1024);
-                for target in targets.into_iter().take(256) {
-                    let Some(bytes) = vanilla.get(&target) else {
-                        continue;
-                    };
-                    if bytes.len() > 512 * 1024 || bytes.len() as u64 > budget {
-                        continue;
-                    }
-                    if hzr_java_runtime::Classes::default().insert(bytes).is_err() {
-                        continue;
-                    }
-                    budget -= bytes.len() as u64;
-                    class_images.insert(target.clone(), bytes.clone());
-                    vanilla_originals.insert(target, bytes.clone());
-                }
-            }
-            let report = hzr_java_runtime::mixin::transform(&mut class_images, &configs);
-            for skipped in report.skipped.iter().take(8) {
-                log::warn!("Fabric mixin: {skipped}");
-            }
-            if report.skipped.len() > 8 {
-                log::warn!(
-                    "Fabric mixin: {} more entries skipped",
-                    report.skipped.len() - 8
-                );
-            }
-            if !report.applied.is_empty() {
-                log::info!("Fabric mixin applied: {}", report.applied.join(", "));
-            }
-            for (target, original) in &vanilla_originals {
-                let Some(transformed) = class_images.get(target) else {
-                    continue;
-                };
-                if transformed == original {
-                    continue;
-                }
-                let Ok(original_class) = hzr_java_runtime::mixin::ClassFile::parse(original) else {
-                    continue;
-                };
-                let Ok(transformed_class) = hzr_java_runtime::mixin::ClassFile::parse(transformed)
-                else {
-                    continue;
-                };
-                let mut methods = Vec::new();
-                for method in &transformed_class.methods {
-                    let changed = original_class
-                        .methods
-                        .iter()
-                        .find(|m| m.name == method.name && m.descriptor == method.descriptor)
-                        .map(|m| {
-                            m.access != method.access
-                                || m.code.as_ref().map(|c| &c.code)
-                                    != method.code.as_ref().map(|c| &c.code)
-                        })
-                        .unwrap_or(true);
-                    if changed {
-                        methods.push((method.name.clone(), method.descriptor.clone()));
-                    }
-                }
-                let fields_changed = transformed_class.fields.len() != original_class.fields.len()
-                    || transformed_class.fields.iter().any(|field| {
-                        !original_class.fields.iter().any(|original| {
-                            original.name == field.name
-                                && original.descriptor == field.descriptor
-                                && original.access == field.access
-                        })
-                    });
-                if methods.is_empty() && !fields_changed {
-                    continue;
-                }
-                vanilla_runtime.push((target.clone(), transformed.clone()));
-                vanilla_overlay.insert(target.clone(), methods);
-            }
-        }
     }
     let mut copied = 0;
     for resource in candidates {
@@ -978,29 +624,14 @@ fn convert_generic_with_vanilla(
     let mut class_index = BTreeMap::new();
     let mut readonly = BTreeMap::new();
     for resource in runtime_classes {
-        let internal = resource.name.strip_suffix(".class").unwrap_or(&resource.name);
-        let mut data = if resource.source == 0 {
-            class_images.get(internal).cloned()
-        } else {
-            None
-        };
-        if data.is_none() {
-            let mut entry = sources[resource.source]
-                .by_index(resource.index)
-                .map_err(|e| e.to_string())?;
-            let mut raw = Vec::with_capacity(resource.size as usize);
-            entry
-                .by_ref()
-                .take(resource.size + 1)
-                .read_to_end(&mut raw)
-                .map_err(|e| e.to_string())?;
-            if raw.len() as u64 != resource.size {
-                continue;
-            }
-            data = Some(raw);
-        }
-        let data = data.unwrap_or_default();
-        if data.len() > 512 * 1024 {
+        let mut entry = sources[resource.source].by_index(resource.index).map_err(|e| e.to_string())?;
+        let mut data = Vec::with_capacity(resource.size as usize);
+        entry
+            .by_ref()
+            .take(resource.size + 1)
+            .read_to_end(&mut data)
+            .map_err(|e| e.to_string())?;
+        if data.len() as u64 != resource.size || data.len() > 256 * 1024 {
             continue;
         }
         expanded = expanded
@@ -1028,39 +659,6 @@ fn convert_generic_with_vanilla(
         .map_err(|e| e.to_string())?;
         out.write_all(&data).map_err(|e| e.to_string())?;
         copied += 1;
-    }
-    for (internal, data) in vanilla_runtime {
-        check_overlay_class(data.len(), class_index.len())?;
-        expanded = expanded
-            .checked_add(data.len() as u64)
-            .ok_or("JAR resource size overflow")?;
-        if expanded > MAX_EXPANDED {
-            return Err(EXPANDED_LIMIT_ERROR.into());
-        }
-        let file_name = format!("{:x}.class", Sha256::digest(format!("{internal}.class").as_bytes()));
-        class_index.insert(internal.replace('/', "."), file_name.clone());
-        out.start_file(
-            format!("assets/{id}/nclr/fabric_runtime/classes/{file_name}"),
-            opts,
-        )
-        .map_err(|e| e.to_string())?;
-        out.write_all(&data).map_err(|e| e.to_string())?;
-        copied += 1;
-    }
-    if !vanilla_overlay.is_empty() {
-        let data = encode_overlay(&vanilla_overlay)?;
-        expanded = expanded
-            .checked_add(data.len() as u64)
-            .ok_or("JAR resource size overflow")?;
-        if expanded > MAX_EXPANDED {
-            return Err(EXPANDED_LIMIT_ERROR.into());
-        }
-        out.start_file(
-            format!("assets/{id}/nclr/fabric_runtime/vanilla.json"),
-            opts,
-        )
-        .map_err(|e| e.to_string())?;
-        out.write_all(&data).map_err(|e| e.to_string())?;
     }
     if runtime_enabled {
         let services = runtime::service_index(&mut sources[0]);
@@ -1470,30 +1068,17 @@ pub use adapt::adapt;
 mod assets;
 pub(crate) mod behavior;
 mod layouts;
-mod local_states;
 #[cfg(not(target_arch = "wasm32"))]
 mod nested;
 mod registry;
 pub mod semantic;
 pub mod runtime;
 pub mod screens;
-mod state_decl;
 mod states;
 
 pub use assets::apply_armor_tags;
 pub use behavior::item_lights;
 pub(crate) use assets::{Catalog, prepare_assets};
-
-pub fn with_local_registries(
-    builtin: horizon_protocol::registry::Builtin,
-    root: &std::path::Path,
-) -> horizon_protocol::registry::Builtin {
-    assets::with_local_registries(builtin, root)
-}
-
-pub fn local_items(root: &std::path::Path) -> Vec<String> {
-    assets::local_items(root)
-}
 pub(crate) use registry::Handshake;
 pub(crate) use states::StateOrders;
 pub(crate) use layouts::Layouts;
@@ -1502,28 +1087,6 @@ pub(crate) use layouts::Layouts;
 mod tests {
     use super::registry::verify;
     use super::*;
-
-    #[test]
-    fn overlay_limits_match_runtime_reader() {
-        assert!(check_overlay_class(512 * 1024, 4095).is_ok());
-        assert!(check_overlay_class(512 * 1024 + 1, 0).is_err());
-        assert!(check_overlay_class(1, 4096).is_err());
-        let mut map = std::collections::BTreeMap::new();
-        let method = ("ping".to_owned(), "()V".to_owned());
-        map.insert("A".to_owned(), vec![method.clone(); 4096]);
-        assert!(encode_overlay(&map).is_ok());
-        map.get_mut("A").unwrap().push(method);
-        assert!(encode_overlay(&map).is_err());
-        map.insert("A".to_owned(), vec![("x".repeat(512 * 1024), "()V".into())]);
-        assert!(encode_overlay(&map).is_err());
-        map.clear();
-        for i in 0..256 {
-            map.insert(i.to_string(), vec![]);
-        }
-        assert!(encode_overlay(&map).is_ok());
-        map.insert("extra".into(), vec![]);
-        assert!(encode_overlay(&map).is_err());
-    }
     use horizon_protocol::{buf::Writer, registry::Ids};
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1652,7 +1215,6 @@ mod tests {
     fn generic_conversion_discards_injected_screens_and_invalid_class_files() {
         let jar = make_jar(&[
             ("fabric.mod.json", br#"{"id":"demo"}"#),
-            ("assets/demo/nclr/fabric_source.json", br#"{"sha256":"forged"}"#),
             ("assets/demo/nclr/fabric_screens.json", b"{}"),
             ("assets/demo/nclr/fabric_runtime/classes.json", b"{}"),
             ("assets/demo/nclr/fabric_runtime/entrypoints.json", b"{}"),
@@ -1672,15 +1234,8 @@ mod tests {
         let (_, pkg) = convert(&jar).unwrap();
         assert_eq!(
             package_names(&pkg),
-            ["assets/demo/lang/en_us.json", "assets/demo/nclr/fabric_source.json", "horizon-mod.toml"]
+            ["assets/demo/lang/en_us.json", "horizon-mod.toml"]
         );
-        use sha2::{Digest, Sha256};
-        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(pkg)).unwrap();
-        let origin: serde_json::Value = serde_json::from_reader(
-            archive.by_name("assets/demo/nclr/fabric_source.json").unwrap()
-        ).unwrap();
-        assert_eq!(origin["sha256"], format!("{:x}", Sha256::digest(jar)));
-        assert_eq!(origin["retained"], 0);
     }
 
     #[test]
@@ -1900,7 +1455,6 @@ line","version":"1","jars":[{"file":"c.jar"}]}"#),
             ("assets/art/blockstates/gear.json", br#"{"variants":{"":{"model":"art:block/gear"}}}"#),
             ("assets/art/models/block/gear.json", br#"{"child":true}"#),
             ("assets/art/nclr/state_report.json", b"{}"),
-            ("assets/art/nclr/state_declaration.json", b"{}"),
             ("assets/art/nclr/fabric_runtime/entrypoints.json", b"{}"),
             ("data/art/recipes/gear.json", b"{}"),
         ]);
@@ -1920,7 +1474,7 @@ line","version":"1","jars":[{"file":"c.jar"}]}"#),
         assert!(names.iter().any(|p| p == "assets/art/items/gear.json"));
         assert!(names.iter().any(|p| p == "assets/art/blockstates/gear.json"));
         assert!(!names.iter().any(|p| p.contains("skipped") || p.contains("state_report")
-            || p.contains("state_declaration") || p.contains("fabric_runtime") || p.starts_with("data/")));
+            || p.contains("fabric_runtime") || p.starts_with("data/")));
         let mut zip = zip::ZipArchive::new(std::io::Cursor::new(package)).unwrap();
         let mut bytes = Vec::new();
         std::io::Read::read_to_end(&mut zip.by_name("assets/art/models/block/gear.json").unwrap(), &mut bytes).unwrap();
@@ -2128,348 +1682,6 @@ line","version":"1","jars":[{"file":"c.jar"}]}"#),
             resolve_models(&mut bad);
             assert_eq!(bad, original);
         }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn mixin_config_loads_refmap_resource() {
-        let jar = make_jar(&[
-            (
-                "demo.mixins.json",
-                br#"{"package":"test","mixins":["RemapMixin"],"refmap":"demo-refmap.json"}"#,
-            ),
-            (
-                "demo-refmap.json",
-                br#"{"mappings":{"test/RemapMixin":{"run":"renamedRun"}}}"#,
-            ),
-        ]);
-        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(jar)).unwrap();
-        let manifest = serde_json::json!({"mixins": ["demo.mixins.json"]});
-        let configs = read_mixin_configs(std::slice::from_mut(&mut archive), &manifest);
-        assert_eq!(configs.len(), 1);
-        let map = configs[0].reference_map.as_ref().unwrap();
-        assert_eq!(map.remap("test/RemapMixin", "run"), "renamedRun");
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn mixin_config_loads_refmap_from_nested_archive() {
-        let nested = make_jar(&[
-            (
-                "demo.mixins.json",
-                br#"{"package":"test","mixins":["RemapMixin"],"refmap":"demo-refmap.json"}"#,
-            ),
-            (
-                "demo-refmap.json",
-                br#"{"mappings":{"test/RemapMixin":{"run":"renamedRun"}}}"#,
-            ),
-        ]);
-        let outer = make_jar(&[("META-INF/jars/inner.jar", nested.as_slice())]);
-        let mut archives = vec![
-            zip::ZipArchive::new(std::io::Cursor::new(outer)).unwrap(),
-            zip::ZipArchive::new(std::io::Cursor::new(nested)).unwrap(),
-        ];
-        let manifest = serde_json::json!({"mixins": ["demo.mixins.json"]});
-        let configs = read_mixin_configs(&mut archives, &manifest);
-        assert_eq!(configs.len(), 1);
-        let map = configs[0].reference_map.as_ref().unwrap();
-        assert_eq!(map.remap("test/RemapMixin", "run"), "renamedRun");
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn generic_jar_applies_supported_mixin_subset() {
-        use hzr_java_runtime::mixin::{Annotation, AnnotationValue, ClassFile, Code};
-        use std::io::Read;
-
-        fn code(bytes: &[u8], max_stack: u16, max_locals: u16) -> Code {
-            Code {
-                max_stack,
-                max_locals,
-                code: bytes.to_vec(),
-                handlers: Vec::new(),
-                attributes: Vec::new(),
-            }
-        }
-        fn u2(value: u16) -> [u8; 2] {
-            value.to_be_bytes()
-        }
-
-        let mut target = ClassFile::new("test/Target", "java/lang/Object", 0x0021).unwrap();
-        target.add_field(0x0002, "value", "I");
-        let object_init = target
-            .methodref("java/lang/Object", "<init>", "()V", false)
-            .unwrap();
-        target.add_method(
-            0x0001,
-            "<init>",
-            "()V",
-            Some(code(&[0x2a, 0xb7, u2(object_init)[0], u2(object_init)[1], 0xb1], 1, 1)),
-        );
-        let value_field = target.fieldref("test/Target", "value", "I").unwrap();
-        target.add_method(
-            0x0001,
-            "get",
-            "()I",
-            Some(code(&[0x2a, 0xb4, u2(value_field)[0], u2(value_field)[1], 0xac], 1, 1)),
-        );
-        target.add_method(0x0001, "ping", "()V", Some(code(&[0xb1], 0, 1)));
-
-        let mut mixin = ClassFile::new("test/TargetMixin", "java/lang/Object", 0x0421).unwrap();
-        mixin
-            .annotate_class(
-                Annotation::new("org/spongepowered/asm/mixin/Mixin").value(
-                    "value",
-                    AnnotationValue::Array(vec![AnnotationValue::Class("Ltest/Target;".into())]),
-                ),
-            )
-            .unwrap();
-        mixin.add_field(0x0002, "value", "I");
-        mixin
-            .annotate_field(
-                "value",
-                "I",
-                Annotation::new("org/spongepowered/asm/mixin/Shadow"),
-            )
-            .unwrap();
-        mixin.add_method(0x0401, "getValue", "()I", None);
-        mixin
-            .annotate_method(
-                "getValue",
-                "()I",
-                Annotation::new("org/spongepowered/asm/mixin/gen/Accessor")
-                    .value("value", AnnotationValue::String("value".into())),
-            )
-            .unwrap();
-        let mixin_value = mixin.fieldref("test/TargetMixin", "value", "I").unwrap();
-        let on_ping_desc = "(Lorg/spongepowered/asm/mixin/injection/callback/CallbackInfo;)V";
-        mixin.add_method(
-            0x0002,
-            "onPing",
-            on_ping_desc,
-            Some(code(&[0x2a, 0x04, 0xb5, u2(mixin_value)[0], u2(mixin_value)[1], 0xb1], 2, 2)),
-        );
-        mixin
-            .annotate_method(
-                "onPing",
-                on_ping_desc,
-                Annotation::new("org/spongepowered/asm/mixin/injection/Inject")
-                    .value("method", AnnotationValue::String("ping".into()))
-                    .value(
-                        "at",
-                        AnnotationValue::Annotation(
-                            Annotation::new("org/spongepowered/asm/mixin/injection/At")
-                                .value("value", AnnotationValue::String("HEAD".into())),
-                        ),
-                    ),
-            )
-            .unwrap();
-
-        let jar = make_jar(&[
-            (
-                "fabric.mod.json",
-                br#"{"id":"demo","version":"1","entrypoints":{"client":["test.Target"]},"mixins":["demo.mixins.json"]}"#,
-            ),
-            (
-                "demo.mixins.json",
-                br#"{"package":"test","mixins":["TargetMixin"]}"#,
-            ),
-            ("test/Target.class", &target.to_bytes().unwrap()),
-            ("test/TargetMixin.class", &mixin.to_bytes().unwrap()),
-        ]);
-        let (id, package) =
-            convert_generic(&jar, horizon_mod_package::mod_list::JavaProfile::V26_3).unwrap();
-        assert_eq!(id, "demo");
-        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(package)).unwrap();
-        let mut index = String::new();
-        archive
-            .by_name(&format!("assets/{id}/nclr/fabric_runtime/classes.json"))
-            .unwrap()
-            .read_to_string(&mut index)
-            .unwrap();
-        let index: std::collections::BTreeMap<String, String> =
-            serde_json::from_str(&index).unwrap();
-        let resource = index.get("test.Target").unwrap();
-        let mut bytes = Vec::new();
-        archive
-            .by_name(&format!("assets/{id}/nclr/fabric_runtime/classes/{resource}"))
-            .unwrap()
-            .read_to_end(&mut bytes)
-            .unwrap();
-        let transformed = ClassFile::parse(&bytes).unwrap();
-        assert!(transformed.methods.iter().any(|m| m.name == "getValue"));
-        assert!(
-            transformed
-                .methods
-                .iter()
-                .any(|m| m.name == "nclr$mixin$TargetMixin$onPing")
-        );
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn generic_jar_applies_mixin_to_vanilla_target_from_client_jar() {
-        use hzr_java_runtime::mixin::{Annotation, AnnotationValue, ClassFile, Code};
-        use std::io::Read;
-
-        fn code(bytes: &[u8], max_stack: u16, max_locals: u16) -> Code {
-            Code {
-                max_stack,
-                max_locals,
-                code: bytes.to_vec(),
-                handlers: Vec::new(),
-                attributes: Vec::new(),
-            }
-        }
-        fn u2(value: u16) -> [u8; 2] {
-            value.to_be_bytes()
-        }
-
-        let mut target = ClassFile::new("test/VanillaTarget", "java/lang/Object", 0x0021).unwrap();
-        target.add_field(0x0002, "value", "I");
-        let object_init = target
-            .methodref("java/lang/Object", "<init>", "()V", false)
-            .unwrap();
-        target.add_method(
-            0x0001,
-            "<init>",
-            "()V",
-            Some(code(&[0x2a, 0xb7, u2(object_init)[0], u2(object_init)[1], 0xb1], 1, 1)),
-        );
-        target.add_method(0x0001, "get", "()I", Some(code(&[0x03, 0xac], 1, 1)));
-        target.add_method(0x0001, "ping", "()V", Some(code(&[0xb1], 0, 1)));
-        let target_bytes = target.to_bytes().unwrap();
-
-        let mut entry = ClassFile::new("test/Entry", "java/lang/Object", 0x0021).unwrap();
-        let entry_init = entry
-            .methodref("java/lang/Object", "<init>", "()V", false)
-            .unwrap();
-        entry.add_method(
-            0x0001,
-            "<init>",
-            "()V",
-            Some(code(&[0x2a, 0xb7, u2(entry_init)[0], u2(entry_init)[1], 0xb1], 1, 1)),
-        );
-        entry.add_method(0x0001, "onInitializeClient", "()V", Some(code(&[0xb1], 0, 1)));
-
-        let mut mixin = ClassFile::new("test/VanillaMixin", "java/lang/Object", 0x0421).unwrap();
-        mixin
-            .annotate_class(
-                Annotation::new("org/spongepowered/asm/mixin/Mixin").value(
-                    "value",
-                    AnnotationValue::Array(vec![AnnotationValue::Class(
-                        "Ltest/VanillaTarget;".into(),
-                    )]),
-                ),
-            )
-            .unwrap();
-        mixin.add_field(0x0002, "value", "I");
-        mixin
-            .annotate_field(
-                "value",
-                "I",
-                Annotation::new("org/spongepowered/asm/mixin/Shadow"),
-            )
-            .unwrap();
-        mixin.add_method(0x0401, "getValue", "()I", None);
-        mixin
-            .annotate_method(
-                "getValue",
-                "()I",
-                Annotation::new("org/spongepowered/asm/mixin/gen/Accessor")
-                    .value("value", AnnotationValue::String("value".into())),
-            )
-            .unwrap();
-        let mixin_value = mixin.fieldref("test/VanillaMixin", "value", "I").unwrap();
-        let on_ping_desc = "(Lorg/spongepowered/asm/mixin/injection/callback/CallbackInfo;)V";
-        mixin.add_method(
-            0x0002,
-            "onPing",
-            on_ping_desc,
-            Some(code(&[0x2a, 0x04, 0xb5, u2(mixin_value)[0], u2(mixin_value)[1], 0xb1], 2, 2)),
-        );
-        mixin
-            .annotate_method(
-                "onPing",
-                on_ping_desc,
-                Annotation::new("org/spongepowered/asm/mixin/injection/Inject")
-                    .value("method", AnnotationValue::String("ping".into()))
-                    .value(
-                        "at",
-                        AnnotationValue::Annotation(
-                            Annotation::new("org/spongepowered/asm/mixin/injection/At")
-                                .value("value", AnnotationValue::String("HEAD".into())),
-                        ),
-                    ),
-            )
-            .unwrap();
-
-        let jar = make_jar(&[
-            (
-                "fabric.mod.json",
-                br#"{"id":"vanilla-demo","version":"1","entrypoints":{"client":["test.Entry"]},"mixins":["vanilla.mixins.json"]}"#,
-            ),
-            (
-                "vanilla.mixins.json",
-                br#"{"package":"test","mixins":["VanillaMixin"]}"#,
-            ),
-            ("test/Entry.class", &entry.to_bytes().unwrap()),
-            ("test/VanillaMixin.class", &mixin.to_bytes().unwrap()),
-        ]);
-        let mut vanilla = std::collections::BTreeMap::new();
-        vanilla.insert("test/VanillaTarget".to_owned(), target_bytes.clone());
-        let (id, package) = convert_with_vanilla(&jar, Some(&vanilla)).unwrap();
-        assert_eq!(id, "vanilla_demo");
-        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(package)).unwrap();
-        let mut index = String::new();
-        archive
-            .by_name(&format!("assets/{id}/nclr/fabric_runtime/classes.json"))
-            .unwrap()
-            .read_to_string(&mut index)
-            .unwrap();
-        let index: std::collections::BTreeMap<String, String> =
-            serde_json::from_str(&index).unwrap();
-        let resource = index.get("test.VanillaTarget").unwrap();
-        let mut bytes = Vec::new();
-        archive
-            .by_name(&format!("assets/{id}/nclr/fabric_runtime/classes/{resource}"))
-            .unwrap()
-            .read_to_end(&mut bytes)
-            .unwrap();
-        let transformed = ClassFile::parse(&bytes).unwrap();
-        assert!(transformed.methods.iter().any(|m| m.name == "getValue"));
-        assert!(
-            transformed
-                .methods
-                .iter()
-                .any(|m| m.name == "nclr$mixin$VanillaMixin$onPing")
-        );
-        let mut overlay = String::new();
-        archive
-            .by_name(&format!("assets/{id}/nclr/fabric_runtime/vanilla.json"))
-            .unwrap()
-            .read_to_string(&mut overlay)
-            .unwrap();
-        let overlay: std::collections::BTreeMap<String, Vec<(String, String)>> =
-            serde_json::from_str(&overlay).unwrap();
-        let methods = overlay.get("test/VanillaTarget").unwrap();
-        assert!(methods.iter().any(|(name, _)| name == "getValue"));
-        assert!(methods.iter().any(|(name, _)| name == "ping"));
-        assert!(!methods.iter().any(|(name, _)| name == "get"));
-
-        let directory = tempfile::tempdir().unwrap();
-        let mod_path = directory.path().join("mod.jar");
-        let client_path = directory.path().join("client.jar");
-        std::fs::write(&mod_path, &jar).unwrap();
-        std::fs::write(
-            &client_path,
-            make_jar(&[("test/VanillaTarget.class", &target_bytes)]),
-        )
-        .unwrap();
-        let (file_id, file_package) =
-            convert_file_with_client(&mod_path, Some(&client_path)).unwrap();
-        assert_eq!(file_id, "vanilla_demo");
-        assert!(!file_package.is_empty());
     }
 
     #[cfg(not(target_arch = "wasm32"))]

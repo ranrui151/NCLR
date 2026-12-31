@@ -303,7 +303,6 @@ impl Client {
             "projects": results, "categories": snapshot.categories,
             "game": horizon_core::VANILLA_VERSION, "api": manifest::API,
             "hasMore": projects.len() > offset.saturating_add(PAGE_SIZE), "warnings": self.warnings(),
-            "registryIssues": snapshot.quarantined,
         })
     }
 
@@ -582,9 +581,8 @@ impl Client {
                 let enabled = mod_list::ModList::load(&self.settings.game_home)
                     .enabled
                     .contains(&project.internal_id);
-                let installed_file = format!("{}.hmod", project.internal_id);
                 self.inventory = Inventory::scan(&self.settings.game_home).ok();
-                Ok(json!({"enabled": enabled, "installedFile": installed_file}))
+                Ok(json!({"enabled": enabled}))
             }
         }
     }

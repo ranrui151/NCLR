@@ -78,13 +78,7 @@ def verify(ipa, expected):
             "engine": build,
             "wasm_runtime_check": runtime,
         }
-        # Rechecking the same IPA must retain the launcher's source and profile information.
-        result = ipa.with_suffix(".manifest.json")
-        if result.is_file():
-            existing = json.loads(result.read_text())
-            if existing.get("sha256") == manifest["sha256"]:
-                manifest = {**existing, **manifest}
-        result.write_text(json.dumps(manifest, indent=2) + "\n")
+        ipa.with_suffix(".manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
         print(f"final IPA WASM check passed: {ipa}")
 
 

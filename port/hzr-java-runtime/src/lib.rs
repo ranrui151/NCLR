@@ -3,24 +3,12 @@
 #![forbid(unsafe_code)]
 mod class;
 mod execute;
-mod extras;
-mod fs;
 mod ir;
-mod locale_names;
 mod math;
-mod nio;
-mod regex;
 mod standard;
-pub mod timezone;
-mod timezone_names;
-mod timezone_windows;
 mod vm;
-mod zip;
 pub use class::{Classes, Method, Signature};
-pub use fs::VirtualFs;
-pub use hzr_bytecode::classfile::{Annotation, AnnotationValue, Annotations};
-pub use hzr_bytecode::mixin;
-pub use vm::{Bindings, Lambda, Limits, Object, Value, Vm, java_double_string, java_float_string};
+pub use vm::{Bindings, Lambda, Limits, Object, Value, Vm};
 
 pub type Result<T> = std::result::Result<T, Error>;
 

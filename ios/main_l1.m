@@ -4,7 +4,6 @@
 #import "NCLRSidebar.h"
 #import "NCLRSkyIsland.h"
 #import "NCLRLauncherPageContent.h"
-#import "NCLRInstancePack.h"
 #import "NCLRAccountSheets.h"
 #import "NCLRAuthSession.h"
 #import "NCLRTouchpad.h"
@@ -12,7 +11,6 @@
 #import "NCLRDownloadCenter.h"
 #import "NCLRModCommunity.h"
 #import <AVFoundation/AVFoundation.h>
-#include "NCLRVoice.inc"
 #import <CoreHaptics/CoreHaptics.h>
 #import <CoreMotion/CoreMotion.h>
 #import <CoreImage/CoreImage.h>
@@ -71,11 +69,7 @@ static void NCLRInviteAction(uint32_t number, bool share) {
 
 extern char *horizon_ios_java_mod_directory(void);
 extern void horizon_ios_set_java_native_profile(const char *profile);
-extern char *horizon_ios_validate_fabric_report(const char *home, const char *profile,
-                                              const char *path, const char *resources);
 extern char *horizon_ios_convert_fabric_item(const char *input, const char *output, uint8_t *duck);
-extern char *horizon_ios_convert_fabric_item_with_client(const char *input, const char *output,
-                                                        const char *client_jar, uint8_t *duck);
 extern uint8_t horizon_ios_fabric_codec_upgrade(const char *installed, const char *converted);
 extern void nclr_community_free(char *result);
 extern int horizon_ios_run(const char *resources, const char *game_dir);
@@ -109,7 +103,6 @@ extern void horizon_ios_audio_output_changed(void);
 extern void horizon_ios_text_commit(const char *text);
 extern void horizon_ios_set_keyboard_layout(double top, double bottom, double safeTop, double safeBottom,
                                             double safeLeft, double safeRight);
-extern void horizon_ios_set_menu_presenter(bool (*presenter)(uint64_t surface));
 extern void horizon_ios_set_text_input_hooks(void (*begin)(void), void (*end)(void));
 extern void horizon_ios_set_file_picker_hook(void (*hook)(uint64_t request, const char *destination, const char *extensions));
 extern void horizon_ios_file_picker_done(uint64_t request, int32_t copied);
@@ -192,27 +185,6 @@ void NCLRAssemblyProgress(int done, int total) {
 extern const char *horizon_ios_assemble_from_jar(const char *client_jar, const char *index,
                                                   const char *store, const char *out);
 extern void horizon_ios_free_string(char *value);
-extern char *horizon_ios_game_menu(const char *operation, const char *source, const char *destination);
-
-@interface NCLRMenuRuntime : NSObject
-+ (void)configure:(NSData *)data root:(NSString *)root player:(NSString *)player
-          version:(NSString *)version skin:(NSString *)skin fabric:(BOOL)fabric;
-+ (void)tick:(UIWindowScene *)scene;
-+ (BOOL)prepareSurface:(uint64_t)surface inScene:(UIWindowScene *)scene;
-+ (BOOL)visible;
-+ (void)stop;
-@end
-@interface NCLRMenuWindow : UIWindow
-@end
-
-static NSDictionary *NCLRReadGameMenu(NSString *path) {
-    if (!path.length) return nil;
-    char *result = horizon_ios_game_menu("inspect", path.fileSystemRepresentation, "");
-    if (!result) return nil;
-    NSData *data = [NSData dataWithBytes:result length:strlen(result)];
-    horizon_ios_free_string(result);
-    return [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
-}
 
 
 static NSString *const kNCLRService = @"dev.zrxmaxlnx.nclr.launcher";
@@ -475,20 +447,9 @@ static UIColor *NCLRBorder(void) {
                         : [UIColor colorWithRed:0.92 green:0.95 blue:0.95 alpha:1];
 }
 
-static UIColor *NCLRAccentForMode(BOOL dark) {
-    return dark ? [UIColor colorWithRed:0.30 green:0.85 blue:0.68 alpha:1]
-                        : [UIColor colorWithRed:0.05 green:0.39 blue:0.31 alpha:1];
-}
-
 static UIColor *NCLRAccent(void) {
-    return NCLRAccentForMode(NCLRDarkMode);
-}
-
-static UIColor *NCLRConversionAccent(void) {
-    if (NCLRThemeModeValue != NCLRThemeModeSystem) return NCLRAccent();
-    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *traits) {
-        return NCLRAccentForMode(traits.userInterfaceStyle != UIUserInterfaceStyleLight);
-    }];
+    return NCLRDarkMode ? [UIColor colorWithRed:0.30 green:0.85 blue:0.68 alpha:1]
+                        : [UIColor colorWithRed:0.05 green:0.39 blue:0.31 alpha:1];
 }
 
 static UIColor *NCLRSidebarSelectionColor(void) {
@@ -1005,7 +966,6 @@ static BOOL NCLRAuthCanRenewAccount(NSString *accountKey) {
 @property (nonatomic, copy) NSString *loader;
 @property (nonatomic, assign) BOOL installed;
 @property (nonatomic, copy) NSString *storageID;
-@property (nonatomic, assign) BOOL importedPack;
 @property (nonatomic, assign) BOOL useSharedResources;
 @property (nonatomic, assign) BOOL useSharedKeymap;
 @property (nonatomic, assign) BOOL useSharedGameSettings;
@@ -1023,7 +983,6 @@ static BOOL NCLRAuthCanRenewAccount(NSString *accountKey) {
         @"loader" : self.loader ?: @"Native",
         @"installed" : @(self.installed),
         @"storageID" : self.storageID,
-        @"importedPack" : @(self.importedPack),
         @"useSharedResources" : @(self.useSharedResources),
         @"useSharedKeymap" : @(self.useSharedKeymap),
         @"useSharedGameSettings" : @(self.useSharedGameSettings),
@@ -1040,7 +999,6 @@ static BOOL NCLRAuthCanRenewAccount(NSString *accountKey) {
     version.gameVersion = NCLRString(dictionary[@"gameVersion"]) ?: @"26.3";
     version.loader = NCLRString(dictionary[@"loader"]) ?: @"Native";
     version.installed = [dictionary[@"installed"] boolValue];
-    version.importedPack = [dictionary[@"importedPack"] boolValue];
     NSString *storageID = NCLRString(dictionary[@"storageID"]);
     version.storageID = (storageID.length && [[NSUUID alloc] initWithUUIDString:storageID])
         ? storageID : NSUUID.UUID.UUIDString;
@@ -1070,6 +1028,7 @@ extern int horizon_ios_resume_title(void);
 @end
 
 @interface NCLRGameLoading : UIViewController
+@property(nonatomic, copy) NSData *gameIdentity;
 @property(nonatomic, copy) dispatch_block_t didReturn;
 @property(nonatomic, strong) NCLRLoadingWindow *overlay;
 @property(nonatomic, strong) UILabel *status;
@@ -1296,72 +1255,36 @@ extern int horizon_ios_resume_title(void);
 @end
 
 @class NCLRDisplayCadence;
-// Retained by the one display link until winit actually returns. Pausing the
-// link stops polling on the launcher without installing a second run loop.
-static __weak NCLRDisplayCadence *NCLRActiveGame;
 static void NCLRShowLauncher(NCLRDisplayCadence *cadence, CADisplayLink *link);
 
 @interface NCLRDisplayCadence : NSObject
 @property(nonatomic, weak) CADisplayLink *display;
-@property(nonatomic) NSInteger displayHz;
-@property(nonatomic) BOOL allowsFastMotion;
-@property(nonatomic) CFTimeInterval motionUntil;
-- (void)noteMotion;
 @property(nonatomic, weak) UIWindow *launcher;
 @property(nonatomic, weak) UIWindow *game;
+@property(nonatomic, copy) NSData *gameIdentity;
 @property(nonatomic, copy) dispatch_block_t didReturn;
 @property(nonatomic, strong) NCLRGameLoading *loading;
 - (void)displayTick:(CADisplayLink *)link;
 @end
 
-// UIKit reports the maximum supported refresh, including rates other than 60/120.
-// Low Power Mode caps presentation at 60 Hz. 259 is the highest finite cap the
-// engine's frame limiter encodes; the player's manual cap is never changed here.
-static NSInteger NCLRDisplayHz(UIScreen *screen) {
-    NSInteger hz = screen.maximumFramesPerSecond;
-    if (hz < 1) hz = 60;
-    if (NSProcessInfo.processInfo.isLowPowerModeEnabled) hz = MIN(hz, 60);
-    return MIN(hz, 259);
-}
 @implementation NCLRDisplayCadence
-// Only the display link's hint changes. The engine's manual frame limit,
-// interpolation and display Hz input remain independent of gesture timing.
-- (void)applyRange {
-    NSInteger hz = self.displayHz;
-    NSInteger minimum = self.motionUntil > 0 ? 80 : MIN(30, hz);
-    self.display.preferredFrameRateRange = CAFrameRateRangeMake(minimum, hz, hz);
-}
-- (void)noteMotion {
-    if (!self.allowsFastMotion) return;
-    BOOL starting = self.motionUntil == 0;
-    // Bridge brief gaps between touch samples without toggling on each move.
-    self.motionUntil = CACurrentMediaTime() + 0.25;
-    if (starting) [self applyRange];
-}
 - (void)refreshDisplay:(NSNotification *)note {
     if (!NSThread.isMainThread) {
         dispatch_async(dispatch_get_main_queue(), ^{ [self refreshDisplay:nil]; });
         return;
     }
     if (!self.display) return;
-    NSInteger hz = NCLRDisplayHz(self.game.screen ?: self.launcher.screen);
-    self.displayHz = hz;
-    self.allowsFastMotion = hz >= 120 &&
-        NSProcessInfo.processInfo.thermalState < NSProcessInfoThermalStateSerious;
-    if (!self.allowsFastMotion || self.motionUntil <= CACurrentMediaTime()) self.motionUntil = 0;
-    [self applyRange];
-    horizon_ios_display_hint((uint32_t)hz);
+    BOOL high = self.launcher.screen.maximumFramesPerSecond >= 120 &&
+                !NSProcessInfo.processInfo.isLowPowerModeEnabled;
+    self.display.preferredFrameRateRange = high ? CAFrameRateRangeMake(80, 120, 120)
+                                                : CAFrameRateRangeMake(30, 60, 60);
+    horizon_ios_display_hint(high ? 120 : 60);
 }
 - (void)displayTick:(CADisplayLink *)link {
-    if (self.motionUntil > 0 && link.timestamp >= self.motionUntil) {
-        self.motionUntil = 0;
-        [self applyRange];
-    }
     if (self.loading) {
         [self.loading refresh];
         if (!self.loading.overlay) self.loading = nil;
     }
-    [NCLRMenuRuntime tick:self.launcher.windowScene];
     if (!link.paused && horizon_ios_launcher_parked()) NCLRShowLauncher(self, link);
 }
 @end
@@ -1904,17 +1827,14 @@ static NSHashTable<UITouch *> *NCLRGameContacts;
 static void NCLRObserveGameTouches(UIEvent *event) {
     if (!NCLRHardwareGameActive || event.type != UIEventTypeTouches) return;
     if (!NCLRGameContacts) NCLRGameContacts = [NSHashTable weakObjectsHashTable];
-    BOOL moving = NO;
     for (UITouch *touch in event.allTouches) {
         if (touch.type != UITouchTypeDirect && touch.type != UITouchTypePencil) continue;
         if (touch.phase == UITouchPhaseEnded || touch.phase == UITouchPhaseCancelled) {
             [NCLRGameContacts removeObject:touch];
         } else {
             [NCLRGameContacts addObject:touch];
-            moving |= touch.phase == UITouchPhaseMoved;
         }
     }
-    if (moving) [NCLRActiveGame noteMotion];
     horizon_ios_set_touches_idle(NCLRGameContacts.anyObject == nil);
 }
 
@@ -2930,7 +2850,7 @@ static BOOL NCLRVirtualMouseActive(void) {
 - (void)refreshPointerLock {
     UIWindow *window = [self keyWindowForPointer];
     UIWindowScene *scene = window.windowScene;
-    BOOL focused = self.running && NCLRHardwareGameActive && ![NCLRMenuRuntime visible] && window.isKeyWindow &&
+    BOOL focused = self.running && NCLRHardwareGameActive && window.isKeyWindow &&
         [NSStringFromClass(window.class) containsString:@"Winit"] &&
         scene.activationState == UISceneActivationStateForegroundActive &&
         UIApplication.sharedApplication.applicationState == UIApplicationStateActive &&
@@ -3065,7 +2985,7 @@ static BOOL NCLRVirtualMouseActive(void) {
 }
 
 - (void)setButton:(int)button down:(BOOL)down {
-    if (down && ([NCLRMenuRuntime visible] || UIApplication.sharedApplication.applicationState != UIApplicationStateActive)) return;
+    if (down && UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
     BOOL *slot = NULL;
     switch (button) {
         case 0: slot = &_leftDown; break;
@@ -3758,7 +3678,7 @@ static BOOL NCLRVirtualMouseActive(void) {
 - (void)refreshPointerLock {
     UIWindow *window = [self keyWindowForPointer];
     UIWindowScene *scene = window.windowScene;
-    BOOL focused = self.running && NCLRHardwareGameActive && ![NCLRMenuRuntime visible] && window.isKeyWindow &&
+    BOOL focused = self.running && NCLRHardwareGameActive && window.isKeyWindow &&
         [NSStringFromClass(window.class) containsString:@"Winit"] &&
         scene.activationState == UISceneActivationStateForegroundActive &&
         UIApplication.sharedApplication.applicationState == UIApplicationStateActive &&
@@ -3844,7 +3764,7 @@ static BOOL NCLRVirtualMouseActive(void) {
 }
 
 - (void)setButton:(int)button down:(BOOL)down {
-    if (down && ([NCLRMenuRuntime visible] || UIApplication.sharedApplication.applicationState != UIApplicationStateActive)) return;
+    if (down && UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
     BOOL *slot = NULL;
     switch (button) {
         case 0: slot = &_leftDown; break;
@@ -4010,94 +3930,6 @@ static NSInteger NCLRGuestStackMiB(void) {
     NSInteger mib = [NSUserDefaults.standardUserDefaults integerForKey:kNCLRGuestStackKey];
     return mib == 32 || mib == 128 ? mib : 64;
 }
-
-// Queue state belongs to the main thread. A single compiler bounds peak memory.
-// Jobs contain immutable file paths and digests, never references to the selected
-// instance or its mutable mod list. The Rust worker verifies the bytes again.
-extern int horizon_ios_wasm_cache_root(const char *path);
-extern int horizon_ios_precompile_mod(const char *path);
-static NSString *const NCLRWasmProgress = @"NCLRWasmProgress";
-static NSMutableArray<NSDictionary *> *NCLRWasmJobs;
-static NSDictionary *NCLRWasmCurrent;
-static BOOL NCLRWasmPaused;
-static NSUInteger NCLRWasmFinished;
-static NSString *const NCLRWasmInterrupted = @"NCLRWasmPrecompilePending";
-
-static void NCLRSetWasmStack(void) {
-    NSInteger guestStack = NCLRGuestStackMiB();
-    setenv("NCLR_GUEST_STACK_MIB", guestStack == 32 ? "32" : guestStack == 128 ? "128" : "64", 1);
-}
-
-static BOOL NCLRWasmBusy(void) {
-    return NCLRWasmCurrent != nil || NCLRWasmJobs.count > 0;
-}
-
-static void NCLRWasmNotify(void) {
-    // A bulk import can enqueue many mods in a single turn. Refresh rows once.
-    static BOOL pending;
-    if (pending) return;
-    pending = YES;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        pending = NO;
-        [NSNotificationCenter.defaultCenter postNotificationName:NCLRWasmProgress object:nil];
-    });
-}
-
-static void NCLRWasmPump(void) {
-    if (!NCLRWasmPaused && !NCLRHardwareGameActive && !NCLRWasmCurrent && NCLRWasmJobs.count) {
-        NCLRWasmCurrent = NCLRWasmJobs.firstObject;
-        [NCLRWasmJobs removeObjectAtIndex:0];
-        NSString *path = NCLRWasmCurrent[@"path"];
-        NCLRSetWasmStack();
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-            @autoreleasepool {
-                double start = NSProcessInfo.processInfo.systemUptime;
-                int result = horizon_ios_precompile_mod(path.fileSystemRepresentation);
-                double elapsed = NSProcessInfo.processInfo.systemUptime - start;
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    NCLRLog(@"wasm precompile: %@ compiled=%d time=%.3fs",
-                            result < 0 ? @"fallback" : result ? @"saved" : @"hit", MAX(0, result), elapsed);
-                    NCLRWasmCurrent = nil;
-                    NCLRWasmFinished++;
-                    NCLRWasmPump();
-                });
-            }
-        });
-    }
-    if (!NCLRWasmBusy()) [NSUserDefaults.standardUserDefaults removeObjectForKey:NCLRWasmInterrupted];
-    NCLRWasmNotify();
-}
-
-static void NCLRDropPendingWasm(NSString *path) {
-    if (!NCLRWasmJobs.count) return;
-    NSUInteger idx = [NCLRWasmJobs indexOfObjectPassingTest:
-        ^BOOL(NSDictionary *pending, NSUInteger index, BOOL *stop) {
-            return [pending[@"path"] isEqual:path];
-        }];
-    if (idx == NSNotFound) return;
-    [NCLRWasmJobs removeObjectAtIndex:idx];
-    NCLRWasmPump();
-}
-
-static void NCLRQueueWasm(NSString *path, NSString *digest) {
-    if (!NCLRWasmJobs || !path.isAbsolutePath || !digest.length) return;
-    NSDictionary *job = @{@"path": path, @"hash": digest, @"stack": @(NCLRGuestStackMiB())};
-    if ([NCLRWasmCurrent isEqual:job] || [NCLRWasmJobs containsObject:job]) return;
-    // A queued update supersedes an older version of the same file.
-    NCLRDropPendingWasm(path);
-    if (!NCLRWasmBusy()) {
-        NCLRWasmFinished = 0;
-        [NSUserDefaults.standardUserDefaults setBool:YES forKey:NCLRWasmInterrupted];
-    }
-    [NCLRWasmJobs addObject:job];
-    NCLRWasmPump();
-}
-
-static void NCLRResumeWasmQueue(void) {
-    NCLRWasmPaused = NO;
-    NCLRWasmPump();
-}
-
 static NSInteger const kNCLRWasmMemoryDefaultMib = 1024;
 static NSInteger const kNCLRWasmMemoryStepMib = 256;
 static NSInteger const kNCLRWasmMemoryMinimumMib = 256;
@@ -4220,8 +4052,7 @@ static NSDictionary<NSString *, NSNumber *> *NCLRReadModSwitches(NSString *path)
 }
 
 // A nil value removes the selected switches in one atomic rewrite.
-static BOOL NCLRUpdateModSwitches(NSSet<NSString *> *identifiers, NSNumber *enabled,
-                                  NSSet<NSString *> *disable) {
+static BOOL NCLRUpdateModSwitches(NSSet<NSString *> *identifiers, NSNumber *enabled) {
     if (!identifiers.count) return YES;
     NSString *path = NCLRModSwitchesPath();
     NSError *error = nil;
@@ -4235,18 +4066,13 @@ static BOOL NCLRUpdateModSwitches(NSSet<NSString *> *identifiers, NSNumber *enab
     for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
         if ([line hasPrefix:@"mod."]) {
             NSRange colon = [line rangeOfString:@":"];
-            if (colon.location != NSNotFound) {
-                NSString *key = [line substringWithRange:NSMakeRange(4, colon.location - 4)];
-                if ([identifiers containsObject:key] || [disable containsObject:key]) continue;
-            }
+            if (colon.location != NSNotFound &&
+                [identifiers containsObject:[line substringWithRange:NSMakeRange(4, colon.location - 4)]]) continue;
         }
         [lines addObject:line];
     }
     if (enabled) {
         if (lines.count && lines.lastObject.length == 0) [lines removeLastObject];
-        for (NSString *identifier in disable) {
-            [lines addObject:[NSString stringWithFormat:@"mod.%@:false", identifier]];
-        }
         for (NSString *identifier in identifiers) {
             [lines addObject:[NSString stringWithFormat:@"mod.%@:%@", identifier, enabled.boolValue ? @"true" : @"false"]];
         }
@@ -4392,18 +4218,7 @@ static BOOL NCLRUpdateModSwitches(NSSet<NSString *> *identifiers, NSNumber *enab
 }
 @end
 
-static NSString *NCLRReportError(NSString *path, NSString *home, NSString *profile) {
-    NSString *resources = [NCLRDocuments() stringByAppendingPathComponent:@"horizon-client/26.3"];
-    char *failure = horizon_ios_validate_fabric_report(home.fileSystemRepresentation, profile.UTF8String,
-        path.fileSystemRepresentation, resources.fileSystemRepresentation);
-    if (!failure) return nil;
-    NSString *message = [NSString stringWithUTF8String:failure];
-    nclr_community_free(failure);
-    return message ?: @"无法校验状态报告";
-}
-
 @interface NCLRMod : NSObject
-@property (nonatomic, copy) NSString *wasmHash;
 @property (nonatomic, copy) NSNumber *fileNumber;
 @property (nonatomic, copy) NSString *name;
 @property (nonatomic, copy) NSString *path;
@@ -4411,8 +4226,6 @@ static NSString *NCLRReportError(NSString *path, NSString *home, NSString *profi
 @property (nonatomic, assign) BOOL enabled;
 @property (nonatomic, assign) BOOL versionMismatch;
 @property (nonatomic, assign) BOOL jarProfile;
-@property (nonatomic, assign) BOOL stateReport;
-@property (nonatomic, assign) BOOL stateDeclaration;
 @property (nonatomic, copy) NSString *identifier;
 @end
 
@@ -5365,22 +5178,20 @@ static BOOL NCLRRealDirectory(NSString *path) {
 @property (nonatomic, copy) NSString *selectedVersion;
 @property (nonatomic, copy) NSString *clientId;
 + (instancetype)shared;
-- (BOOL)save;
-- (BOOL)installInstancePack:(NSDictionary *)info stagedAt:(NSString *)stage;
+- (void)save;
 - (NCLRVersion *)selected;
 - (NSString *)javaNativeProfile;
 - (BOOL)javaNativeServer;
 - (void)installBuiltInVersions;
 - (void)selectVersion:(NCLRVersion *)version;
 - (NCLRVersion *)addVersionNamed:(NSString *)name profile:(NSString *)profile
-            sharedResources:(BOOL)sharedResources sharedKeymap:(BOOL)sharedKeymap sharedGameSettings:(BOOL)sharedGameSettings icon:(UIImage *)icon menu:(NSDictionary *)menu;
+            sharedResources:(BOOL)sharedResources sharedKeymap:(BOOL)sharedKeymap sharedGameSettings:(BOOL)sharedGameSettings icon:(UIImage *)icon;
 - (BOOL)updateVersion:(NCLRVersion *)version name:(NSString *)name profile:(NSString *)profile
-     sharedResources:(BOOL)sharedResources sharedKeymap:(BOOL)sharedKeymap sharedGameSettings:(BOOL)sharedGameSettings icon:(UIImage *)icon menu:(NSDictionary *)menu;
+     sharedResources:(BOOL)sharedResources sharedKeymap:(BOOL)sharedKeymap sharedGameSettings:(BOOL)sharedGameSettings icon:(UIImage *)icon;
 - (BOOL)ownsInstanceDirectory:(NCLRVersion *)version;
 - (BOOL)deleteVersion:(NCLRVersion *)version;
 - (void)moveVersionFrom:(NSUInteger)from to:(NSUInteger)to;
 - (void)reloadMods;
-- (void)prepareEnabledWasm;
 - (void)migrateLegacyMods;
 - (NSString *)importModAtURL:(NSURL *)url error:(NSString **)error;
 - (NSArray<NSString *> *)deleteMods:(NSArray<NCLRMod *> *)selected;
@@ -5415,23 +5226,7 @@ static BOOL NCLRRealDirectory(NSString *path) {
     if (self) {
         _versions = [NSMutableArray array];
         _mods = [NSMutableArray array];
-        NSURL *parent = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory
-                                                           inDomains:NSUserDomainMask].firstObject;
-        NSString *root = [parent.path stringByAppendingPathComponent:@"NCLR-WASM"];
-        BOOL cold = NO;
-        if (root.length && horizon_ios_wasm_cache_root(root.fileSystemRepresentation)) {
-            NCLRWasmJobs = [NSMutableArray array];
-            cold = ![NSFileManager.defaultManager fileExistsAtPath:root] ||
-                [NSUserDefaults.standardUserDefaults boolForKey:NCLRWasmInterrupted];
-            [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(installedWasm:)
-                                                       name:@"NCLRInstalledMod" object:nil];
-        }
         [self load];
-        // Avoid re-entering +shared via a progress observer during dispatch_once.
-        if (cold) dispatch_async(dispatch_get_main_queue(), ^{
-            [self prepareEnabledWasm];
-            if (!NCLRWasmBusy()) [NSUserDefaults.standardUserDefaults removeObjectForKey:NCLRWasmInterrupted];
-        });
     }
     return self;
 }
@@ -5549,7 +5344,7 @@ static BOOL NCLRRealDirectory(NSString *path) {
     [self syncJavaNativeProfile];
 }
 
-- (BOOL)save {
+- (void)save {
     NSMutableArray *items = [NSMutableArray array];
     for (NCLRVersion *version in self.versions) [items addObject:[version dictionary]];
     NSDictionary *json = @{
@@ -5558,9 +5353,8 @@ static BOOL NCLRRealDirectory(NSString *path) {
         @"selectedVersion" : self.selectedVersion ?: @"",
     };
     NSData *data = [NSJSONSerialization dataWithJSONObject:json options:NSJSONWritingPrettyPrinted error:nil];
-    if (![data writeToFile:self.configPath atomically:YES]) return NO;
+    [data writeToFile:self.configPath atomically:YES];
     [[NSUserDefaults standardUserDefaults] setObject:self.clientId ?: @"" forKey:kNCLRClientKey];
-    return YES;
 }
 
 - (NCLRVersion *)selected {
@@ -5861,7 +5655,6 @@ static BOOL NCLRMergePackLines(NSString *from, NSString *to, NSArray<NSString *>
     [self syncJavaNativeProfile];
     [self migrateFabricIfNeeded:version];
     [self reloadMods];
-    [self prepareEnabledWasm];
     [self save];
 }
 
@@ -5880,60 +5673,18 @@ static BOOL NCLRMergePackLines(NSString *from, NSString *to, NSArray<NSString *>
 }
 
 - (NCLRVersion *)addVersionNamed:(NSString *)name profile:(NSString *)profile
-                 sharedResources:(BOOL)sharedResources sharedKeymap:(BOOL)sharedKeymap sharedGameSettings:(BOOL)sharedGameSettings icon:(UIImage *)icon menu:(NSDictionary *)menu {
+                 sharedResources:(BOOL)sharedResources sharedKeymap:(BOOL)sharedKeymap sharedGameSettings:(BOOL)sharedGameSettings icon:(UIImage *)icon {
     NCLRVersion *version = [NCLRVersion new];
     version.storageID = NSUUID.UUID.UUIDString;
     if (![self updateVersion:version name:name profile:profile sharedResources:sharedResources
-                sharedKeymap:sharedKeymap sharedGameSettings:sharedGameSettings icon:icon menu:menu]) return nil;
+                sharedKeymap:sharedKeymap sharedGameSettings:sharedGameSettings icon:icon]) return nil;
     [self.versions addObject:version];
     [self selectVersion:version];
     return version;
 }
 
-static void NCLRSetInstanceProfile(NCLRVersion *version, NSString *profile) {
-    version.gameVersion = [profile isEqual:@"fabric1.21.1"] ? @"1.21.1" : @"26.3";
-    version.loader = [profile hasPrefix:@"fabric"] ? @"Fabric" : @"Native";
-    version.installed = YES;
-}
-
-// Commit only a complete instance. Use fresh, private settings and a new
-// storage ID even if this pack came from another instance on this device.
-- (BOOL)installInstancePack:(NSDictionary *)info stagedAt:(NSString *)stage {
-    NSString *name = [info[@"name"] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    if (!NCLRValidInstanceFolder(name)) name = @"导入实例";
-    if (!NCLRRealDirectory(stage) || !NCLRRealDirectory(self.versionsDirectory)) return NO;
-    NCLRVersion *version = [NCLRVersion new];
-    version.identifier = [self safeInstanceIdentifier:name] ?: [self safeInstanceIdentifier:@"导入实例"];
-    if (!version.identifier) return NO;
-    version.name = version.identifier;
-    version.storageID = NSUUID.UUID.UUIDString;
-    version.importedPack = YES;
-    NCLRSetInstanceProfile(version, info[@"profile"]);
-    NSString *home = [self.versionsDirectory stringByAppendingPathComponent:version.identifier];
-    NSFileManager *files = NSFileManager.defaultManager;
-    NSString *marker = [stage stringByAppendingPathComponent:@".nclr-instance-id"];
-    if (![version.storageID writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:nil] ||
-        ![files moveItemAtPath:stage toPath:home error:nil]) return NO;
-    if ([self prepareDirectoryForVersion:version]) {
-        NSString *previous = self.selectedVersion;
-        [self.versions addObject:version];
-        self.selectedVersion = version.identifier;
-        if ([self save]) {
-            [self syncActiveInstanceHome];
-            [self syncJavaNativeProfile];
-            [self reloadMods];
-            [self prepareEnabledWasm];
-            return YES;
-        }
-        self.selectedVersion = previous;
-        [self.versions removeObject:version];
-    }
-    if ([self ownsInstanceDirectory:version]) [files removeItemAtPath:home error:nil];
-    return NO;
-}
-
 - (BOOL)updateVersion:(NCLRVersion *)version name:(NSString *)name profile:(NSString *)profile
-     sharedResources:(BOOL)sharedResources sharedKeymap:(BOOL)sharedKeymap sharedGameSettings:(BOOL)sharedGameSettings icon:(UIImage *)icon menu:(NSDictionary *)menu {
+     sharedResources:(BOOL)sharedResources sharedKeymap:(BOOL)sharedKeymap sharedGameSettings:(BOOL)sharedGameSettings icon:(UIImage *)icon {
     if (!version || !NCLRValidInstanceFolder(name) ||
         ![@[@"native26.3", @"fabric26.3", @"fabric1.21.1"] containsObject:profile]) return NO;
     BOOL editing = [self.versions containsObject:version];
@@ -5942,7 +5693,9 @@ static void NCLRSetInstanceProfile(NCLRVersion *version, NSString *profile) {
     if (!draft.identifier) return NO;
     draft.storageID = version.storageID;
     draft.name = draft.identifier;
-    NCLRSetInstanceProfile(draft, profile);
+    draft.gameVersion = [profile isEqual:@"fabric1.21.1"] ? @"1.21.1" : @"26.3";
+    draft.loader = [profile hasPrefix:@"fabric"] ? @"Fabric" : @"Native";
+    draft.installed = YES;
     draft.useSharedResources = sharedResources;
     draft.useSharedKeymap = sharedKeymap;
     draft.useSharedGameSettings = sharedGameSettings;
@@ -5952,9 +5705,7 @@ static void NCLRSetInstanceProfile(NCLRVersion *version, NSString *profile) {
     BOOL moved = editing && ![old isEqual:home] && [files fileExistsAtPath:old];
     if (moved && (![self ownsInstanceDirectory:version] || ![files moveItemAtPath:old toPath:home error:nil])) return NO;
     if (![self prepareDirectoryForVersion:draft] ||
-        (icon && ![UIImagePNGRepresentation(icon) writeToFile:[home stringByAppendingPathComponent:@"icon.png"] atomically:YES]) ||
-        ![self ownsInstanceDirectory:draft] || !NCLRCommitGameMenu(home, menu)) {
-        if (!editing && [self ownsInstanceDirectory:draft]) [files removeItemAtPath:home error:nil];
+        (icon && ![UIImagePNGRepresentation(icon) writeToFile:[home stringByAppendingPathComponent:@"icon.png"] atomically:YES])) {
         if (moved) [files moveItemAtPath:home toPath:old error:nil];
         if (editing) [self prepareDirectoryForVersion:version];
         return NO;
@@ -6044,7 +5795,7 @@ static void NCLRSetInstanceProfile(NCLRVersion *version, NSString *profile) {
 
 - (void)migrateFabricIfNeeded:(NCLRVersion *)version {
     NSString *profile = version.javaProfile;
-    if (version.importedPack || !profile || [self.importedProfiles containsObject:profile]) return;
+    if (!profile || [self.importedProfiles containsObject:profile]) return;
     NSFileManager *files = NSFileManager.defaultManager;
     NSString *root = [NCLRDocuments() stringByAppendingPathComponent:@"mods-java"];
     NSString *source = [root stringByAppendingPathComponent:profile];
@@ -6068,18 +5819,6 @@ static void NCLRSetInstanceProfile(NCLRVersion *version, NSString *profile) {
         }
     }
     if (complete) [self.importedProfiles addObject:profile];
-}
-
-- (void)installedWasm:(NSNotification *)note {
-    NSString *path = NCLRString(note.object);
-    if (!path.length) return;
-    NCLRQueueWasm(path, NCLRString(NCLRLocalModInfo(path)[@"wasmHash"]));
-}
-
-- (void)prepareEnabledWasm {
-    for (NCLRMod *mod in self.mods) {
-        if (mod.enabled) NCLRQueueWasm(mod.path, mod.wasmHash);
-    }
 }
 
 - (void)reloadMods {
@@ -6108,11 +5847,8 @@ static void NCLRSetInstanceProfile(NCLRVersion *version, NSString *profile) {
             mod.path = path;
             NSDictionary *attributes = [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil];
             mod.fileNumber = attributes[NSFileSystemFileNumber];
-            mod.wasmHash = NCLRString(info[@"wasmHash"]);
             mod.size = [attributes[NSFileSize] unsignedLongLongValue];
             mod.jarProfile = converted;
-            mod.stateReport = [info[@"stateReport"] boolValue];
-            mod.stateDeclaration = [info[@"stateDeclaration"] boolValue];
             mod.identifier = NCLRString(info[@"id"]) ?: file.stringByDeletingPathExtension;
             mod.versionMismatch = [info[@"versionMismatch"] boolValue];
             NSNumber *state = switches[mod.identifier];
@@ -6129,10 +5865,8 @@ static void NCLRSetInstanceProfile(NCLRVersion *version, NSString *profile) {
 - (NSString *)importFabricJar:(NSURL *)url error:(NSString **)error {
     NSFileManager *files = NSFileManager.defaultManager;
     NSString *folder = NCLRModListDirectory();
-    NSString *extension = url.pathExtension.lowercaseString;
-    BOOL report = [extension isEqualToString:@"tsv"];
-    BOOL declaration = [extension isEqualToString:@"json"];
-    NSString *originals = [folder stringByAppendingPathComponent:report ? @"reports" : declaration ? @"declarations" : @"originals"];
+    BOOL report = [url.pathExtension.lowercaseString isEqualToString:@"tsv"];
+    NSString *originals = [folder stringByAppendingPathComponent:report ? @"reports" : @"originals"];
     for (NSString *directory in @[NCLRJavaRoot(), folder, originals]) {
         if ([files destinationOfSymbolicLinkAtPath:directory error:NULL]) {
             if (error) *error = @"无法将 JAR 保存到符号链接目录。";
@@ -6142,38 +5876,29 @@ static void NCLRSetInstanceProfile(NCLRVersion *version, NSString *profile) {
     // Convert the very copy we keep. Neither staging file is visible to mod discovery.
     NSString *temporaryName = [NSUUID.UUID.UUIDString stringByAppendingPathExtension:@"hmod"];
     NSString *temporary = [NSTemporaryDirectory() stringByAppendingPathComponent:temporaryName];
-    NSString *jar = [temporary.stringByDeletingPathExtension stringByAppendingPathExtension:report ? @"tsv" : declaration ? @"json" : @"jar"];
+    NSString *jar = [temporary.stringByDeletingPathExtension stringByAppendingPathExtension:report ? @"tsv" : @"jar"];
     NSError *problem = nil;
     @try {
         BOOL scoped = [url startAccessingSecurityScopedResource];
         NSDictionary *attributes = [files attributesOfItemAtPath:url.path error:&problem];
         BOOL regular = [attributes[NSFileType] isEqual:NSFileTypeRegular];
         // Mirror the converter's limit before allocating space for the copy.
-        BOOL oversized = [attributes[NSFileSize] unsignedLongLongValue] > (report ? 2ULL : declaration ? 1ULL : 256ULL) * 1024 * 1024;
+        BOOL oversized = [attributes[NSFileSize] unsignedLongLongValue] > (report ? 2ULL : 256ULL) * 1024 * 1024;
         BOOL copied = regular && !oversized && [files copyItemAtURL:url
             toURL:[NSURL fileURLWithPath:jar] error:&problem];
         if (scoped) [url stopAccessingSecurityScopedResource];
         if (!copied) {
-            if (error) *error = oversized ? (report ? @"状态表文件不能超过 2 MiB。" : declaration ? @"方块状态声明文件不能超过 1 MiB。" : @"单个 JAR 文件不能超过 256 MiB。")
+            if (error) *error = oversized ? (report ? @"状态表文件不能超过 2 MiB。" : @"单个 JAR 文件不能超过 256 MiB。")
                                           : (problem.localizedDescription ?: @"无法复制原始 JAR。");
             return nil;
         }
         uint8_t duck = 0;
-        NSString *clientJar = [NCLRDocuments() stringByAppendingPathComponent:@".nclr-cache/client.jar"];
-        char *failure = horizon_ios_convert_fabric_item_with_client(
-            jar.fileSystemRepresentation, temporary.fileSystemRepresentation,
-            clientJar.fileSystemRepresentation, &duck);
+        char *failure = horizon_ios_convert_fabric_item(jar.fileSystemRepresentation,
+                                                       temporary.fileSystemRepresentation, &duck);
         if (failure) {
             if (error) *error = [NSString stringWithUTF8String:failure];
             nclr_community_free(failure);
             return nil;
-        }
-        if (report) {
-            NSString *issue = NCLRReportError(temporary, NCLRInstanceHome(), self.javaNativeProfile);
-            if (issue) {
-                if (error) *error = issue;
-                return nil;
-            }
         }
         NSDictionary *converted = NCLRLocalModInfo(temporary);
         NSString *identifier = NCLRString(converted[@"id"]);
@@ -6235,13 +5960,11 @@ static void NCLRSetInstanceProfile(NCLRVersion *version, NSString *profile) {
 }
 
 - (NSString *)importModAtURL:(NSURL *)url error:(NSString **)error {
-    NSString *extension = url.pathExtension.lowercaseString;
-    BOOL tsvReport = [extension isEqualToString:@"tsv"];
-    if (tsvReport && ![self.javaNativeProfile isEqual:@"1.21.1"]) {
+    if ([url.pathExtension.lowercaseString isEqualToString:@"tsv"] && ![self.javaNativeProfile isEqual:@"1.21.1"]) {
         if (error) *error = @"方块状态表需要 Fabric1.21.1 实例。";
         return nil;
     }
-    if ([@[@"jar", @"tsv", @"json"] containsObject:extension]) {
+    if ([@[@"jar", @"tsv"] containsObject:url.pathExtension.lowercaseString]) {
         if (!self.javaNativeServer) {
             if (error) *error = @"请先在实例页选择 Fabric 实例。";
             return nil;
@@ -6250,7 +5973,7 @@ static void NCLRSetInstanceProfile(NCLRVersion *version, NSString *profile) {
     }
     if (![url.pathExtension.lowercaseString isEqualToString:@"hmod"]) {
         if (error) *error = self.javaNativeServer
-            ? [NSString stringWithFormat:@"请选择 .hmod、支持的 Fabric %@ JAR 或方块状态声明（.json）。", self.javaNativeProfile]
+            ? [NSString stringWithFormat:@"请选择 .hmod 或支持的 Fabric %@ JAR。", self.javaNativeProfile]
             : @"请选择 .hmod 模组。";
         return nil;
     }
@@ -6258,27 +5981,7 @@ static void NCLRSetInstanceProfile(NCLRVersion *version, NSString *profile) {
     NSDictionary *info = NCLRLocalModInfo(url.path);
     BOOL converted = [info[@"jarProfile"] boolValue];
     NSString *folder = converted ? NCLRModListDirectory() : self.modsDirectory;
-    BOOL report = [info[@"stateReport"] boolValue];
-    BOOL declaration = [info[@"stateDeclaration"] boolValue];
-    NSString *filename = (report || declaration) ? [info[@"id"] stringByAppendingPathExtension:@"hmod"] : url.lastPathComponent;
-    NSString *destination = [folder stringByAppendingPathComponent:filename];
-    if (report) {
-        NSString *issue = NCLRReportError(url.path, NCLRInstanceHome(), self.javaNativeProfile);
-        if (issue) {
-            if (scoped) [url stopAccessingSecurityScopedResource];
-            if (error) *error = issue;
-            return nil;
-        }
-        // Reuse a previously imported package even if its filename predates canonical naming.
-        for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:folder error:nil]) {
-            if (![name.pathExtension.lowercaseString isEqual:@"hmod"]) continue;
-            NSString *path = [folder stringByAppendingPathComponent:name];
-            if ([NCLRLocalModInfo(path)[@"id"] isEqual:info[@"id"]]) {
-                destination = path;
-                break;
-            }
-        }
-    }
+    NSString *destination = [folder stringByAppendingPathComponent:url.lastPathComponent];
     if (converted && ![info[@"jarVersion"] isEqual:self.javaNativeProfile]) {
         if (scoped) [url stopAccessingSecurityScopedResource];
         if (error) *error = [NSString stringWithFormat:@"请先选择 Fabric%@ 实例。", info[@"jarVersion"]];
@@ -6329,7 +6032,6 @@ static void NCLRSetInstanceProfile(NCLRVersion *version, NSString *profile) {
             [failures addObject:[NSString stringWithFormat:@"%@ · %@", mod.name, problem.localizedDescription]];
             continue;
         }
-        NCLRDropPendingWasm(mod.path);
         [removed addObject:mod];
         [identifiers addObject:mod.identifier];
     }
@@ -6337,26 +6039,14 @@ static void NCLRSetInstanceProfile(NCLRVersion *version, NSString *profile) {
         [self.mods removeObjectsInArray:removed];
         // An ordinary HMOD and a converted JAR can share an identifier.
         for (NCLRMod *remaining in self.mods) [identifiers removeObject:remaining.identifier];
-        if (!NCLRUpdateModSwitches(identifiers, nil, nil)) [failures addObject:@"无法更新模组启用配置"];
+        if (!NCLRUpdateModSwitches(identifiers, nil)) [failures addObject:@"无法更新模组启用配置"];
     }
     return failures;
 }
 
 - (void)setMod:(NCLRMod *)mod enabled:(BOOL)enabled {
-    if (![self.mods containsObject:mod]) return;
-    NSMutableSet *disable = [NSMutableSet set];
-    if (enabled && (mod.stateReport || mod.stateDeclaration)) {
-        for (NCLRMod *other in self.mods) {
-            if ((other.stateReport || other.stateDeclaration) && ![other.identifier isEqual:mod.identifier]) [disable addObject:other.identifier];
-        }
-    }
-    if (NCLRUpdateModSwitches([NSSet setWithObject:mod.identifier], @(enabled), disable)) {
+    if ([self.mods containsObject:mod] && NCLRUpdateModSwitches([NSSet setWithObject:mod.identifier], @(enabled))) {
         mod.enabled = enabled;
-        if (enabled) NCLRQueueWasm(mod.path, mod.wasmHash);
-        else NCLRDropPendingWasm(mod.path);
-        for (NCLRMod *other in self.mods) {
-            if ([disable containsObject:other.identifier]) other.enabled = NO;
-        }
     }
 }
 @end
@@ -7386,7 +7076,7 @@ static NSArray<NSDictionary *> *NCLRLauncherVersionRows(BOOL home) {
     [store.versions enumerateObjectsUsingBlock:^(NCLRVersion *version, NSUInteger index, BOOL *stop) {
         BOOL current = [version.identifier isEqualToString:store.selectedVersion];
         NSString *detail = version.javaProfile
-            ? [NSString stringWithFormat:@"Fabric%@ · 单人及多人游戏", version.gameVersion] : @"Native26.3";
+            ? [NSString stringWithFormat:@"Fabric%@ · 仅多人游戏", version.gameVersion] : @"Native26.3";
         if (!home) detail = [detail stringByAppendingFormat:@"\n%@ · %@ · %@",
             version.useSharedResources ? @"共享资源" : @"独立资源",
             version.useSharedKeymap ? @"共享按键" : @"独立按键",
@@ -7559,10 +7249,6 @@ static NSArray<NSDictionary *> *NCLRLauncherVersionRows(BOOL home) {
 #pragma mark - Pages
 
 // The wardrobe uses neutral lighting. Home uses a warm key and cooler sky fill.
-@interface NCLRPlayerSkin : NSObject
-+ (void)addTo:(SCNNode *)rig skin:(UIImage *)skin slim:(BOOL)slim spreadArms:(BOOL)spread;
-@end
-
 @interface NCLRPlayerStage : SCNView
 @property (nonatomic, readonly) BOOL skyIsland;
 - (void)setPlayerYaw:(CGFloat)radians;
@@ -7651,9 +7337,9 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
         CGFloat key = MAX(0, irradiance[face]);
         UIColor *tint = [UIColor colorWithRed:0.82 + 0.18 * key green:0.86 + 0.07 * key
                                          blue:0.99 - 0.21 * key alpha:1];
-        [_model enumerateChildNodesUsingBlock:^(SCNNode *part, BOOL *stop) {
-            if (face < part.geometry.materials.count) part.geometry.materials[face].multiply.contents = tint;
-        }];
+        for (SCNNode *part in _model.childNodes) {
+            part.geometry.materials[face].multiply.contents = tint;
+        }
     }
 }
 
@@ -7684,23 +7370,28 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     _model = [SCNNode node];
     [self.scene.rootNode addChildNode:_model];
     _model.eulerAngles = SCNVector3Make(0, _yaw, 0);
-    if (skin.CGImage) {
-        [NCLRPlayerSkin addTo:_model skin:skin slim:slim spreadArms:NO];
-    } else {
-        CGFloat arm = slim ? 3 : 4;
-        UIColor *face = [UIColor colorWithRed:0.80 green:0.58 blue:0.44 alpha:1];
-        UIColor *shirt = NCLRAccent();
-        UIColor *trousers = [UIColor colorWithRed:0.19 green:0.28 blue:0.40 alpha:1];
-        [self boxWithAtlas:nil uv:CGPointZero size:SCNVector3Make(8,8,8)
-                  position:SCNVector3Make(0,12,0) atlasHeight:64 color:face];
-        [self boxWithAtlas:nil uv:CGPointZero size:SCNVector3Make(8,12,4)
-                  position:SCNVector3Make(0,2,0) atlasHeight:64 color:shirt];
-        for (NSInteger sign = -1; sign <= 1; sign += 2) {
-            [self boxWithAtlas:nil uv:CGPointZero size:SCNVector3Make(arm,12,4)
-                      position:SCNVector3Make(sign*(4+arm/2),2,0) atlasHeight:64 color:shirt];
-            [self boxWithAtlas:nil uv:CGPointZero size:SCNVector3Make(4,12,4)
-                      position:SCNVector3Make(sign*2,-10,0) atlasHeight:64 color:trousers];
-        }
+    BOOL legacy = skin && CGImageGetWidth(skin.CGImage) == 2 * CGImageGetHeight(skin.CGImage);
+    CGFloat height = legacy ? 32 : 64;
+    CGFloat arm = slim ? 3 : 4;
+    UIColor *face = [UIColor colorWithRed:0.80 green:0.58 blue:0.44 alpha:1];
+    UIColor *shirt = NCLRAccent();
+    UIColor *trousers = [UIColor colorWithRed:0.19 green:0.28 blue:0.40 alpha:1];
+    [self boxWithAtlas:skin uv:CGPointMake(0,0) size:SCNVector3Make(8,8,8)
+              position:SCNVector3Make(0,12,0) atlasHeight:height color:face];
+    [self boxWithAtlas:skin uv:CGPointMake(16,16) size:SCNVector3Make(8,12,4)
+              position:SCNVector3Make(0,2,0) atlasHeight:height color:shirt];
+    [self boxWithAtlas:skin uv:CGPointMake(40,16) size:SCNVector3Make(arm,12,4)
+              position:SCNVector3Make(-4-arm/2,2,0) atlasHeight:height color:shirt];
+    [self boxWithAtlas:skin uv:legacy ? CGPointMake(40,16) : CGPointMake(32,48) size:SCNVector3Make(arm,12,4)
+              position:SCNVector3Make(4+arm/2,2,0) atlasHeight:height color:shirt];
+    [self boxWithAtlas:skin uv:CGPointMake(0,16) size:SCNVector3Make(4,12,4)
+              position:SCNVector3Make(-2,-10,0) atlasHeight:height color:trousers];
+    [self boxWithAtlas:skin uv:legacy ? CGPointMake(0,16) : CGPointMake(16,48) size:SCNVector3Make(4,12,4)
+              position:SCNVector3Make(2,-10,0) atlasHeight:height color:trousers];
+    if (skin) {
+        SCNNode *hat = [self boxWithAtlas:skin uv:CGPointMake(32,0) size:SCNVector3Make(8,8,8)
+              position:SCNVector3Make(0,12,0) atlasHeight:height color:UIColor.clearColor];
+        hat.scale = SCNVector3Make(1.10,1.10,1.10);
     }
     if (cape) {
         SCNNode *cloth = [self boxWithAtlas:cape uv:CGPointZero size:SCNVector3Make(10,16,1)
@@ -7720,24 +7411,60 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
 }
 @end
 
+// The engine holds its login in memory after consuming the one-shot file.
+// Compare the exact login used at cold launch without retaining a second token.
+static NSData *NCLRGameIdentity(NSDictionary *account, NSString *token) {
+    // Reopening a save under a different set of loaded mods can lose its
+    // custom blocks. Compare the launch selection and installed file metadata.
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSMutableArray *mods = [NSMutableArray array];
+    NSMutableArray *directories = [NSMutableArray arrayWithObject:NCLRStore.shared.modsDirectory];
+    if (NCLRStore.shared.javaNativeServer) {
+        NSString *directory = NCLRModListDirectory();
+        [directories addObject:directory];
+        NSString *choices = [directory stringByAppendingPathComponent:@"semantic/choices.json"];
+        NSDictionary *attrs = [files attributesOfItemAtPath:choices error:nil];
+        if (attrs) {
+            if (![attrs[NSFileType] isEqual:NSFileTypeRegular] ||
+                [attrs[NSFileSize] unsignedLongLongValue] > 1024 * 1024) return nil;
+            NSData *data = [NSData dataWithContentsOfFile:choices];
+            if (!data) return nil;
+            unsigned char hash[CC_SHA256_DIGEST_LENGTH];
+            CC_SHA256(data.bytes, (CC_LONG)data.length, hash);
+            [mods addObject:@[choices, [[NSData dataWithBytes:hash length:sizeof hash] base64EncodedStringWithOptions:0]]];
+        }
+    }
+    for (NSString *directory in directories) {
+        NSArray *names = [files contentsOfDirectoryAtPath:directory error:nil];
+        if (!names) return nil;
+        for (NSString *name in [names sortedArrayUsingSelector:@selector(compare:)]) {
+            if (![name.pathExtension.lowercaseString isEqualToString:@"hmod"]) continue;
+            NSString *path = [directory stringByAppendingPathComponent:name];
+            NSDictionary *attrs = [files attributesOfItemAtPath:path error:nil];
+            if (!attrs) return nil;
+            [mods addObject:@[directory, name, attrs[NSFileSize] ?: @0, attrs[NSFileSystemFileNumber] ?: @0,
+                              @([attrs[NSFileModificationDate] timeIntervalSince1970])]];
+        }
+    }
+    NCLRVersion *instance = NCLRStore.shared.selected;
+    NSArray *values = @[instance.storageID, instance.identifier, instance.loader, instance.gameVersion,
+                        @(instance.useSharedResources), @(instance.useSharedKeymap), @(instance.useSharedGameSettings), mods, NCLRReadModSwitches(NCLRModSwitchesPath()),
+                        @(NCLRGuestStackMiB()), @(NCLRWasmMemoryMib()), @(NCLRReadCallBudget()),
+                        NCLRActiveTouchController(), @(NCLRMoreServerVersionsEnabled()),
+                        account[@"key"] ?: @"", account[@"type"] ?: @"",
+                        account[@"uuid"] ?: @"", account[@"name"] ?: @"",
+                        account[@"api"] ?: @"", token ?: @""];
+    NSData *data = [NSJSONSerialization dataWithJSONObject:values options:NSJSONWritingSortedKeys error:nil];
+    if (!data) return nil;
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
+    return [NSData dataWithBytes:digest length:sizeof digest];
+}
+
+// Retained by the one display link until winit actually returns. Pausing the
+// link stops polling on the launcher without installing a second run loop.
+static __weak NCLRDisplayCadence *NCLRActiveGame;
 static NSString *NCLRRunningInstanceID;
-
-// The game builds the HUD on UIKit's main thread. Install the custom view
-// before this frame can enter the Metal submit queue, including during boot
-// (the loading window above the menu still owns the transition).
-static bool NCLRPrepareMenuSurface(uint64_t surface) {
-    if (!NSThread.isMainThread) return false;
-    NCLRDisplayCadence *cadence = NCLRActiveGame;
-    if (!cadence.display || cadence.display.paused) return false;
-    return [NCLRMenuRuntime prepareSurface:surface inScene:cadence.launcher.windowScene];
-}
-
-// Only the event loop and window survive a return to the launcher. Drop both
-// the UIKit overlay and Rust's active document, including any pending press.
-static void NCLRStopGameMenu(void) {
-    [NCLRMenuRuntime stop];
-    horizon_ios_free_string(horizon_ios_game_menu("activate", "", ""));
-}
 
 static void NCLRStartGameGyro(UIWindowScene *scene) {
     NCLRInputPreferences *input = NCLRInputPreferences.shared;
@@ -7772,9 +7499,11 @@ static void NCLRShowLauncher(NCLRDisplayCadence *cadence, CADisplayLink *link) {
             if (window.isKeyWindow) break;
         }
     }
-    // The session has been torn down. Never wake it without a new login.
-    if (!game) game = cadence.game;
-    NCLRStopGameMenu();
+    if (!game) {
+        // Do not leave a frozen title on screen if a host replaces our window.
+        if (horizon_ios_resume_title()) horizon_ios_audio_output_changed();
+        return;
+    }
     cadence.game = game;
     link.paused = YES;
     [cadence.loading dismissLoading];
@@ -7785,30 +7514,17 @@ static void NCLRShowLauncher(NCLRDisplayCadence *cadence, CADisplayLink *link) {
     [launcher makeKeyAndVisible];
     game.hidden = YES;
     [NCLRStore.shared captureSharedSettings];
-    NCLRRunningInstanceID = nil;
-    unsetenv("HORIZON_SESSION_FILE");
-    unsetenv("HORIZON_PLAYER_NAME");
-    unsetenv("HORIZON_OFFLINE_SKIN");
-    unsetenv("HORIZON_OFFLINE_CAPE");
-    unsetenv("HORIZON_OFFLINE_SKIN_MODEL");
-    [NSFileManager.defaultManager removeItemAtPath:[NSTemporaryDirectory()
-        stringByAppendingPathComponent:@"nclr-session.json"] error:nil];
-    NCLRResumeWasmQueue();
     if (cadence.didReturn) cadence.didReturn();
     NCLRLog(@"game session dropped: footprint=%.1fMB", NCLRLaunchMemoryNow().footprint_mb);
 }
 
-static BOOL NCLRResumeTitle(UIWindow *launcher, NCLRGameLoading *loading) {
+static BOOL NCLRResumeTitle(UIWindow *launcher) {
     NCLRDisplayCadence *cadence = NCLRActiveGame;
     UIWindow *game = cadence.game;
     if (!game || cadence.launcher != launcher || !cadence.display.paused ||
         game.windowScene != launcher.windowScene ||
         launcher.windowScene.activationState != UISceneActivationStateForegroundActive ||
         !horizon_ios_resume_title()) return NO;
-    cadence.loading = loading;
-    cadence.didReturn = loading.didReturn;
-    [cadence refreshDisplay:nil];
-    NCLRRunningInstanceID = NCLRStore.shared.selected.storageID;
     NCLRHardwareGameActive = YES;
     NCLRGameAudioActive = YES;
     NCLRConfigureAudioSessionForMixing();
@@ -7822,7 +7538,6 @@ static BOOL NCLRResumeTitle(UIWindow *launcher, NCLRGameLoading *loading) {
     [NCLRHardwareInput.shared start];
     [NCLRHardwareInput.shared startTouchHaptics];
     NCLRStartGameGyro(game.windowScene);
-    NCLRLaunchProbeStart();
     cadence.display.paused = NO;
     CFRunLoopWakeUp(CFRunLoopGetMain());
     NCLRLog(@"game restart requested: footprint=%.1fMB", NCLRLaunchMemoryNow().footprint_mb);
@@ -7834,49 +7549,63 @@ static BOOL NCLRResumeTitle(UIWindow *launcher, NCLRGameLoading *loading) {
             gameHome:(NSString *)game sessionPath:(NSString *)sessionPath loading:(NCLRGameLoading *)loading;
 @end
 
-// Consume one-shot requests before any engine workers access these files.
-static void NCLRPrepareShaderCaches(void) {
-    NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
-    [prefs registerDefaults:@{@"nclr.shader.metal": @YES, @"nclr.shader.volume": @YES, @"nclr.shader.ir": @YES}];
-    NSFileManager *fm = NSFileManager.defaultManager;
-    NSString *base = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches"];
-    NSString *marker = [base stringByAppendingPathComponent:@"nclr-pack-loading-v1"];
-    BOOL interrupted = [fm fileExistsAtPath:marker];
-    if (interrupted) {
-        [fm removeItemAtPath:marker error:nil];
-        NSLog(@"NCLR: previous shader load interrupted; bypassing archives for this run");
-    }
-    if ([prefs boolForKey:@"nclr.shader.clearNextLaunch"]) {
-        BOOL ok = YES;
-        for (NSString *name in @[@"NCLR-Metal-v1", @"nclr-ir-2da1c007-naga30-v1", @"nclr-ir-2da1c007-naga30-v2"]) {
-            NSString *path = [base stringByAppendingPathComponent:name];
-            NSError *error = nil;
-            if ([fm fileExistsAtPath:path] && ![fm removeItemAtPath:path error:&error]) {
-                NSLog(@"NCLR: shader cache cleanup failed for %@ (%@)", name, error);
-                ok = NO;
-            }
-        }
-        if (ok) [prefs setBool:NO forKey:@"nclr.shader.clearNextLaunch"];
-    }
-    if (interrupted) setenv("NCLR_RECOVER_SHADERS", "1", 1);
-    if (interrupted || ![prefs boolForKey:@"nclr.shader.metal"]) setenv("NCLR_DISABLE_METAL_ARCHIVE", "1", 1);
-    if (![prefs boolForKey:@"nclr.shader.ir"]) setenv("NCLR_SHADER_CACHE", "", 1);
-    if (![prefs boolForKey:@"nclr.shader.volume"]) setenv("NCLR_DISABLE_VOLUME_OPT", "1", 1);
-}
-
 @implementation NCLRGameLaunchCoordinator
 + (int)runFromWindow:(UIWindow *)launcherWindow resources:(NSString *)resources
             gameHome:(NSString *)game sessionPath:(NSString *)sessionPath loading:(NCLRGameLoading *)loading {
     NSFileManager *files = NSFileManager.defaultManager;
     NSInteger screenLimit = launcherWindow.screen.maximumFramesPerSecond;
-    NSInteger displayHz = NCLRDisplayHz(launcherWindow.screen);
-    NCLRPrepareShaderCaches();
-    setenv("HORIZON_IOS_FPS", [NSString stringWithFormat:@"%ld", (long)displayHz].UTF8String, 1);
+    BOOL highRefresh = screenLimit >= 120 && !NSProcessInfo.processInfo.isLowPowerModeEnabled;
+    setenv("HORIZON_IOS_FPS", highRefresh ? "120" : "60", 1);
     [NCLRStore.shared syncJavaNativeProfile];
     setenv("HORIZON_OLDER_SERVERS", NCLRMoreServerVersionsEnabled() ? "1" : "0", 1);
     unsetenv("HORIZON_NO_AUDIO");
+    NCLRGameAudioActive = YES;
+    NCLRConfigureAudioSessionForMixing();
     setenv("HORIZON_NO_DISCORD", "1", 1);
+    // This call starts winit only now. The patched winit attaches to the
+    // already-running UIApplication and drives its loop without a second
+    // UIApplicationMain.
+    NCLRDisplayCadence *cadence = [NCLRDisplayCadence new];
+    cadence.loading = loading;
+    cadence.launcher = launcherWindow;
+    cadence.gameIdentity = loading.gameIdentity;
+    cadence.didReturn = loading.didReturn;
+    launcherWindow.userInteractionEnabled = NO;
+    [launcherWindow resignKeyWindow];
+    launcherWindow.hidden = YES;
+    CADisplayLink *display = [CADisplayLink displayLinkWithTarget:cadence selector:@selector(displayTick:)];
+    cadence.display = display;
+    [cadence refreshDisplay:nil];
+    for (NSNotificationName name in @[NSProcessInfoPowerStateDidChangeNotification,
+                                      UIApplicationDidBecomeActiveNotification]) {
+        [NSNotificationCenter.defaultCenter addObserver:cadence selector:@selector(refreshDisplay:)
+                                                  name:name object:nil];
+    }
+    [display addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     NCLRInputPreferences *input = NCLRInputPreferences.shared;
+    NCLRActiveGame = cadence;
+    NCLRRunningInstanceID = NCLRStore.shared.selected.storageID;
+    horizon_ios_attach_launcher();
+    NCLRStartGameGyro(launcherWindow.windowScene);
+    // The engine reports load failures on stderr; on a phone that goes to the
+    // system log, which the person cannot read. Keep a copy beside the game
+    // files so a failing world can be diagnosed from the device.
+    NSString *engineLog = [NCLRDocuments() stringByAppendingPathComponent:@"engine.log"];
+    NSString *previousLog = [engineLog stringByAppendingString:@".previous"];
+    fflush(stdout);
+    fflush(stderr);
+    if (rename(engineLog.fileSystemRepresentation, previousLog.fileSystemRepresentation) != 0 &&
+        errno != ENOENT) {
+        NCLRLog(@"engine: could not preserve previous log (errno %d), appending", errno);
+    }
+    int logHandle = open(engineLog.fileSystemRepresentation, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (logHandle >= 0) {
+        dup2(logHandle, STDOUT_FILENO);
+        dup2(logHandle, STDERR_FILENO);
+        close(logHandle);
+        fprintf(stderr, "NCLR engine start %s\n", NSDate.date.description.UTF8String);
+        fflush(stderr);
+    }
     unsetenv("NCLR_SHOW_TOUCH_CURSOR");
     unsetenv("NCLR_SHARED_CUSTOM_CURSOR");
     unsetenv("NCLR_VIRTUAL_CURSOR_PNG");
@@ -7921,82 +7650,6 @@ static void NCLRPrepareShaderCaches(void) {
             }
         }
     }
-    // The engine picks HDR10 whenever the surface's colorspaces list it, and an
-    // SDR panel can still list it; on those screens the HDR10 frame presented
-    // black. "off" matches no HDR output name, so the renderer stays SDR.
-    BOOL displayHDR = NCLRDisplayOffersHDR();
-    if (displayHDR) {
-        unsetenv("HORIZON_HDR_OUTPUT");
-    } else {
-        setenv("HORIZON_HDR_OUTPUT", "off", 1);
-    }
-    NCLRLaunchMemory terrainMemory = NCLRLaunchMemoryNow();
-    double terrainLimit = terrainMemory.available_mb > 0.0
-        ? terrainMemory.footprint_mb + terrainMemory.available_mb : 0.0;
-    char physicalMiB[32], limitMiB[32];
-    snprintf(physicalMiB, sizeof physicalMiB, "%.0f",
-             (double)NSProcessInfo.processInfo.physicalMemory / (1024.0 * 1024.0));
-    snprintf(limitMiB, sizeof limitMiB, "%.0f", terrainLimit);
-    setenv("NCLR_PHYSICAL_MIB", physicalMiB, 1);
-    setenv("NCLR_LIMIT_MIB", limitMiB, 1);
-    // Both paths have prepared the selected instance, account and controller.
-    // Reuse only the event loop and its window. Never start winit twice.
-    if (NCLRActiveGame) {
-        if (NCLRResumeTitle(launcherWindow, loading)) return 0;
-        NCLRStopGameMenu();
-        [loading dismissLoading];
-        [NCLRStore.shared captureSharedSettings];
-        unsetenv("HORIZON_SESSION_FILE");
-        [files removeItemAtPath:sessionPath error:nil];
-        return 6;
-    }
-    NCLRGameAudioActive = YES;
-    NCLRConfigureAudioSessionForMixing();
-    // This call starts winit only now. The patched winit attaches to the
-    // already-running UIApplication and drives its loop without a second
-    // UIApplicationMain.
-    NCLRDisplayCadence *cadence = [NCLRDisplayCadence new];
-    cadence.loading = loading;
-    cadence.launcher = launcherWindow;
-    cadence.didReturn = loading.didReturn;
-    launcherWindow.userInteractionEnabled = NO;
-    [launcherWindow resignKeyWindow];
-    launcherWindow.hidden = YES;
-    CADisplayLink *display = [CADisplayLink displayLinkWithTarget:cadence selector:@selector(displayTick:)];
-    cadence.display = display;
-    [cadence refreshDisplay:nil];
-    for (NSNotificationName name in @[NSProcessInfoPowerStateDidChangeNotification,
-                                      NSProcessInfoThermalStateDidChangeNotification,
-                                      UIScreenModeDidChangeNotification,
-                                      UIApplicationDidBecomeActiveNotification]) {
-        [NSNotificationCenter.defaultCenter addObserver:cadence selector:@selector(refreshDisplay:)
-                                                  name:name object:nil];
-    }
-    [display addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
-    NCLRActiveGame = cadence;
-    NCLRRunningInstanceID = NCLRStore.shared.selected.storageID;
-    horizon_ios_set_menu_presenter(NCLRPrepareMenuSurface);
-    horizon_ios_attach_launcher();
-    NCLRStartGameGyro(launcherWindow.windowScene);
-    // The engine reports load failures on stderr; on a phone that goes to the
-    // system log, which the person cannot read. Keep a copy beside the game
-    // files so a failing world can be diagnosed from the device.
-    NSString *engineLog = [NCLRDocuments() stringByAppendingPathComponent:@"engine.log"];
-    NSString *previousLog = [engineLog stringByAppendingString:@".previous"];
-    fflush(stdout);
-    fflush(stderr);
-    if (rename(engineLog.fileSystemRepresentation, previousLog.fileSystemRepresentation) != 0 &&
-        errno != ENOENT) {
-        NCLRLog(@"engine: could not preserve previous log (errno %d), appending", errno);
-    }
-    int logHandle = open(engineLog.fileSystemRepresentation, O_WRONLY | O_CREAT | O_APPEND, 0644);
-    if (logHandle >= 0) {
-        dup2(logHandle, STDOUT_FILENO);
-        dup2(logHandle, STDERR_FILENO);
-        close(logHandle);
-        fprintf(stderr, "NCLR engine start %s\n", NSDate.date.description.UTF8String);
-        fflush(stderr);
-    }
     // The engine's own mouseSensitivity still applies; this is the launcher's
     // extra multiplier for hardware-mouse look deltas.
     horizon_ios_set_mouse_look_sensitivity(input.mouseLookSensitivity);
@@ -8006,6 +7659,15 @@ static void NCLRPrepareShaderCaches(void) {
     // launcher's own input watches do not need to wake the main thread 60
     // times a second.
     [[NCLRHardwareInput shared] startTouchHaptics];
+    // The engine picks HDR10 whenever the surface's colorspaces list it, and an
+    // SDR panel can still list it; on those screens the HDR10 frame presented
+    // black. "off" matches no HDR output name, so the renderer stays SDR.
+    BOOL displayHDR = NCLRDisplayOffersHDR();
+    if (displayHDR) {
+        unsetenv("HORIZON_HDR_OUTPUT");
+    } else {
+        setenv("HORIZON_HDR_OUTPUT", "off", 1);
+    }
     NCLRLog(@"engine start: resources=%@ display_hdr=%d refresh=%ld",
             resources.lastPathComponent, displayHDR, (long)screenLimit);
     if (NCLRLegacyTouchDispatch()) {
@@ -8032,12 +7694,15 @@ static void NCLRPrepareShaderCaches(void) {
     NCLRLaunchProbeStart();
     // Pass the device size and estimated process limit before terrain workers start.
     // A zero estimate is unknown, as in the launch probe.
+    NCLRLaunchMemory terrainMemory = NCLRLaunchMemoryNow();
+    double terrainLimit = terrainMemory.available_mb > 0.0
+        ? terrainMemory.footprint_mb + terrainMemory.available_mb : 0.0;
+    char physicalMiB[32], limitMiB[32];
+    snprintf(physicalMiB, sizeof physicalMiB, "%.0f", NCLRLaunchProbePhysicalMB);
+    snprintf(limitMiB, sizeof limitMiB, "%.0f", terrainLimit);
+    setenv("NCLR_PHYSICAL_MIB", physicalMiB, 1);
+    setenv("NCLR_LIMIT_MIB", limitMiB, 1);
     int result = horizon_ios_run(resources.UTF8String, game.UTF8String);
-    // A normal game exit during compilation is not a crash.
-    if (result == 0) {
-        [files removeItemAtPath:[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/nclr-pack-loading-v1"] error:nil];
-    }
-    NCLRStopGameMenu();
     [cadence.loading dismissLoading];
     cadence.loading = nil;
     unsetenv("NCLR_PHYSICAL_MIB");
@@ -8093,7 +7758,6 @@ static NSArray<NSString *> *NCLRPackFiles(NSString *name, NSArray<NSString *> *e
 @property (nonatomic, copy) NSString *prepareStatus;
 @property (nonatomic) BOOL checkingAccount;
 @property (nonatomic) BOOL launchScheduled;
-@property (nonatomic, copy) NSString *launchAfterWasm;
 @property (nonatomic, copy) NSString *validatedCommunityToken;
 @property (nonatomic, strong) NSDate *communityValidationTime;
 @end
@@ -8219,7 +7883,7 @@ static NSArray<NSString *> *NCLRPackFiles(NSString *name, NSArray<NSString *> *e
     [self.view addSubview:self.sceneView];
     [self hostPage:@"home" values:@{
         @"title": selected.name ?: @"Native26.3",
-        @"subtitle": store.javaNativeServer ? [NSString stringWithFormat:@"Fabric%@ · 单人及多人游戏", selected.gameVersion]
+        @"subtitle": store.javaNativeServer ? [NSString stringWithFormat:@"Fabric%@ · 仅多人游戏", selected.gameVersion]
             : @"Native26.3 · 单人及多人游戏",
         @"playerView": stage,
         @"appearancePreview": @(self.appearancePreview),
@@ -8274,7 +7938,6 @@ static NSArray<NSString *> *NCLRPackFiles(NSString *name, NSArray<NSString *> *e
         return;
     }
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
-    [center addObserver:self selector:@selector(wasmProgress:) name:NCLRWasmProgress object:nil];
     [center addObserver:self selector:@selector(prepareProgress:) name:NCLRPrepareProgressNotification object:nil];
     [center addObserver:self selector:@selector(prepareFinished:) name:NCLRPrepareFinishedNotification object:nil];
     [self updateLaunchControlsAnimated:NO];
@@ -8294,27 +7957,12 @@ static NSArray<NSString *> *NCLRPackFiles(NSString *name, NSArray<NSString *> *e
         title = preparer.cancelRequested ? @"正在取消…"
             : preparer.cancellable ? @"正在下载游戏资源…" : @"正在组装游戏资源…";
     }
-    NSString *status = self.prepareStatus ?: @"";
-    if (self.launchAfterWasm && ![self.launchAfterWasm isEqual:NCLRInstanceHome()]) self.launchAfterWasm = nil;
-    BOOL showDownload = preparing && !preparer.cancelRequested;
-    BOOL showWasm = !preparing && !self.checkingAccount && NCLRWasmBusy();
-    float progress = showDownload ? preparer.progressValue : 0;
-    float wasmStep = 0;
-    if (showWasm) {
-        NSUInteger total = NCLRWasmFinished + NCLRWasmJobs.count + (NCLRWasmCurrent ? 1 : 0);
-        // Only finished jobs fill the bar. The compiler has no per-file percentage.
-        progress = (float)NCLRWasmFinished / (float)total;
-        if (NCLRWasmCurrent) wasmStep = 1.0f / (float)total;
-        status = [NSString stringWithFormat:@"正在预编译模组 · 已完成 %lu/%lu · %@",
-                  (unsigned long)NCLRWasmFinished, (unsigned long)total,
-                  [NCLRWasmCurrent[@"path"] lastPathComponent] ?: @"等待中"];
-        title = self.launchAfterWasm ? @"取消自动启动" : @"预编译完成后启动";
-    }
+    BOOL showProgress = preparing && !preparer.cancelRequested;
     [self.pageContent updateValues:@{
         @"memoryExit": @(NCLRPreviousMemoryExit),
         @"launchTitle": title, @"launchDisabled": @(preparing || self.checkingAccount || self.launchScheduled),
-        @"progressVisible": @(showDownload || showWasm), @"cancelVisible": @(showDownload && preparer.cancellable),
-        @"progress": @(progress), @"wasmStep": @(wasmStep), @"status": status, @"animate": @(animated),
+        @"progressVisible": @(showProgress), @"cancelVisible": @(showProgress && preparer.cancellable),
+        @"progress": @(preparer.progressValue), @"status": self.prepareStatus ?: @"", @"animate": @(animated),
     }];
 }
 
@@ -8342,24 +7990,7 @@ static NSArray<NSString *> *NCLRPackFiles(NSString *name, NSArray<NSString *> *e
     [self presentViewController:alert animated:YES completion:nil];
 }
 
-- (void)wasmProgress:(NSNotification *)note {
-    NSString *waiting = self.launchAfterWasm;
-    if (waiting && !NCLRWasmBusy()) {
-        self.launchAfterWasm = nil;
-        if ([waiting isEqual:NCLRInstanceHome()] && self.viewIfLoaded.window && !self.presentedViewController &&
-            UIApplication.sharedApplication.applicationState == UIApplicationStateActive) {
-            [self launchTapped];
-        }
-    }
-    [self updateLaunchControlsAnimated:YES];
-}
-
 - (void)launchTapped {
-    if (self.launchAfterWasm) {
-        self.launchAfterWasm = nil;
-        [self updateLaunchControlsAnimated:YES];
-        return;
-    }
     if (self.launchScheduled || NCLRHardwareGameActive ||
         NCLRResourcePreparer.shared.preparing || self.checkingAccount) return;
     // Unwind the SwiftUI button and UIKit gesture handlers before entering
@@ -8449,32 +8080,20 @@ static NSArray<NSString *> *NCLRPackFiles(NSString *name, NSArray<NSString *> *e
         return;
     }
 
-    if (NCLRActiveGame && !horizon_ios_launcher_parked()) {
-        [self showLaunchError:@"上一局游戏尚未退出，请稍后重试。"];
+    NSData *identity = NCLRGameIdentity(account, token);
+    if (NCLRActiveGame) {
+        // Never enter horizon_ios_run twice, even if a second tap was queued.
+        if (![NCLRActiveGame.gameIdentity isEqual:identity]) {
+            [self showLaunchError:@"账号、模组或启动配置已变更，或无法核对。请完全关闭并重新打开 NCLR 后再启动游戏。"];
+        } else if (![NCLRStore.shared prepareGameSettings]) {
+            [self showLaunchError:@"无法同步实例的游戏设置或资源配置，请检查文件权限和可用空间。"];
+        } else if (!NCLRResumeTitle(self.view.window)) {
+            [NCLRStore.shared captureSharedSettings];
+            [self showLaunchError:@"游戏窗口暂时无法恢复，请回到前台后重试。"];
+        }
         return;
     }
 
-    // An instance switch will requeue its enabled mods. Do not make this
-    // launch wait for pending downloads belonging to another instance.
-    if (NCLRWasmJobs.count) {
-        NSString *home = NCLRInstanceHome();
-        NSIndexSet *other = [NCLRWasmJobs indexesOfObjectsPassingTest:
-            ^BOOL(NSDictionary *job, NSUInteger idx, BOOL *stop) {
-                NSString *dir = [job[@"path"] stringByDeletingLastPathComponent];
-                return ![dir.stringByDeletingLastPathComponent isEqual:home];
-            }];
-        if (other.count) {
-            [NCLRWasmJobs removeObjectsAtIndexes:other];
-            NCLRWasmPump();
-        }
-    }
-    // Never dispatch_sync to the compiler from UIKit. Resume through the normal
-    // launch checks when the last job (including any failure) has returned.
-    if (NCLRWasmBusy()) {
-        self.launchAfterWasm = NCLRInstanceHome();
-        [self updateLaunchControlsAnimated:YES];
-        return;
-    }
     if (![NCLRStore.shared prepareRuntimeLinks]) {
         [self showLaunchError:@"无法打开实例目录，请检查文件权限和可用空间。"];
         return;
@@ -8498,14 +8117,10 @@ static NSArray<NSString *> *NCLRPackFiles(NSString *name, NSArray<NSString *> *e
     // The engine reads the wasm memory limit from horizon-mods.txt when it loads mods.
     if (!NCLRStoredWasmCap()) NCLRWriteWasmMemoryCap(NCLRWasmMemoryMib());
     NSInteger guestStack = NCLRGuestStackMiB();
-    NCLRSetWasmStack();
+    setenv("NCLR_GUEST_STACK_MIB", guestStack == 32 ? "32" : guestStack == 128 ? "128" : "64", 1);
     NCLRLog(@"WASM guest stack=%ld MiB, worker stack=%ld MiB", (long)guestStack, (long)guestStack + 8);
     NSString *sessionPath = [NSTemporaryDirectory() stringByAppendingPathComponent:@"nclr-session.json"];
     setenv("HORIZON_HOME", game.UTF8String, 1);
-    NSString *menuFolder = NCLRGameMenuDirectory(game) ?: @"";
-    NSString *menuContext = [NSString stringWithFormat:@"%@\n%@", offlineProfile[@"name"] ?: account[@"name"] ?: @"",
-                             NCLRStore.shared.selected.gameVersion ?: @""];
-
     setenv("HORIZON_IOS_TOUCH_CONTROLLER", touchController.UTF8String, 1);
     unsetenv("HORIZON_OFFLINE_SKIN");
     unsetenv("HORIZON_OFFLINE_CAPE");
@@ -8554,57 +8169,37 @@ static NSArray<NSString *> *NCLRPackFiles(NSString *name, NSArray<NSString *> *e
         }
     }
     if (![NCLRStore.shared prepareGameSettings]) {
-        unsetenv("HORIZON_SESSION_FILE");
         [files removeItemAtPath:sessionPath error:nil];
         [self showLaunchError:@"无法同步实例的游戏设置或资源配置，请检查文件权限和可用空间。"];
         return;
     }
-    // No custom menu: pass the empty C string that clears the previous menu.
-    char *activeMenu = horizon_ios_game_menu(
-        NCLRStore.shared.javaNativeServer ? "activate-fabric" : "activate",
-        menuFolder.length ? menuFolder.fileSystemRepresentation : "", menuContext.UTF8String);
-    NSData *menuData = activeMenu ? [NSData dataWithBytes:activeMenu length:strlen(activeMenu)] : NSData.data;
-    if (activeMenu) horizon_ios_free_string(activeMenu);
-    const char *localSkin = getenv("HORIZON_OFFLINE_SKIN");
-    [NCLRMenuRuntime configure:menuData root:menuFolder player:offlineProfile[@"name"] ?: account[@"name"] ?: @""
-                       version:NCLRStore.shared.selected.gameVersion ?: @""
-                          skin:localSkin ? [NSString stringWithUTF8String:localSkin] : @""
-                        fabric:NCLRStore.shared.javaNativeServer];
     UIWindow *window = self.view.window;
     NCLRGameLoading *loading = [NCLRGameLoading new];
+    loading.gameIdentity = identity;
     __weak typeof(self) weakHome = self;
     loading.didReturn = ^{
         NCLRHomeController *home = weakHome;
-        BOOL failed = horizon_ios_launcher_parked() == 2;
-        home.prepareStatus = failed ? @"游戏启动失败，请检查模组和账号后重试。"
-                                    : @"已返回启动器，可切换账号、模组和启动配置。";
-        if (failed) [home showLaunchError:@"游戏启动失败，已释放本次会话。请检查模组、账号或启动配置后重试，详情见 engine.log。"];
+        home.prepareStatus = @"已返回启动器。更换账号、模组或启动配置后需重新打开 NCLR。";
         [home refreshCounts];
         [home updateLaunchControlsAnimated:NO];
     };
-    NCLRWasmPaused = YES;
     self.launchScheduled = YES;
     [loading presentInScene:window.windowScene];
     [loading afterFirstFrame:^{
         self.launchScheduled = NO;
         if (!loading.overlay || !window.windowScene || self.viewIfLoaded.window != window ||
             window.windowScene.activationState != UISceneActivationStateForegroundActive) {
-            NCLRStopGameMenu();
             [loading dismissLoading];
             [NCLRStore.shared captureSharedSettings];
             unsetenv("HORIZON_SESSION_FILE");
             [files removeItemAtPath:sessionPath error:nil];
-            NCLRResumeWasmQueue();
             [self updateLaunchControlsAnimated:NO];
             return;
         }
         int result = [NCLRGameLaunchCoordinator runFromWindow:window resources:resources
                                                      gameHome:game sessionPath:sessionPath loading:loading];
-        if (!NCLRHardwareGameActive) NCLRResumeWasmQueue();
         if (result == 5) {
             [self showLaunchError:@"无法为游戏主线程预留足够的栈空间。请关闭其他应用后重试，或尝试独立安装 NCLR。"];
-        } else if (result == 6) {
-            [self showLaunchError:@"游戏窗口暂时无法启动，请回到前台后重试。"];
         } else if (result != 0) {
             [self showLaunchError:@"引擎未接受启动请求，请重新登录或重新启动应用。"];
         }
@@ -8645,9 +8240,7 @@ static NSArray<NSString *> *NCLRPackFiles(NSString *name, NSArray<NSString *> *e
 }
 @end
 
-@interface NCLRVersionsController : NCLRPageController <UIDocumentPickerDelegate>
-@property (nonatomic, weak) UIViewController *instanceEditor;
-@property (nonatomic, strong) NSURL *pendingExportURL;
+@interface NCLRVersionsController : NCLRPageController
 @end
 
 @implementation NCLRVersionsController
@@ -8706,15 +8299,6 @@ static NSArray<NSString *> *NCLRPackFiles(NSString *name, NSArray<NSString *> *e
             stringByAppendingPathComponent:@"icon.png"] copy];
         instanceIcon = [UIImage imageWithContentsOfFile:iconPath];
     }
-    // Preview the same local texture as Play. The editor never adds an
-    // account path to its document or to the set of exportable assets.
-    NSDictionary *account = NCLRAuth.shared.selectedAccount;
-    BOOL offline = [account[@"type"] isEqual:@"offline"];
-    BOOL microsoft = [account[@"type"] isEqual:@"msa"];
-    NSDictionary *skin = microsoft ? NCLRActiveTexture(NCLRReadAppearance(account[@"uuid"]), @"skins") : nil;
-    NSString *previewSkin = offline ? NCLROfflineSkinPath(account)
-                                   : (skin ? NCLRTextureCache(account[@"uuid"], @"skin.png") : nil);
-    BOOL slim = offline ? (NCLRString(account[@"skin"]).length && [account[@"slim"] boolValue]) : NCLRSkinIsSlim(skin);
     NSDictionary *values = @{
         @"editing": @(version != nil),
         @"name": version.name ?: @"",
@@ -8724,160 +8308,30 @@ static NSArray<NSString *> *NCLRPackFiles(NSString *name, NSArray<NSString *> *e
         @"useSharedKeymap": @(version ? version.useSharedKeymap : YES),
         @"useSharedGameSettings": @(version.useSharedGameSettings),
         @"icon": instanceIcon ?: [NSNull null],
-        @"menuPreviewSkin": previewSkin ?: @"",
-        @"menuPreviewSlim": @(slim),
-        @"menuRoot": (version && [NCLRStore.shared ownsInstanceDirectory:version])
-            ? (NCLRGameMenuDirectory([NCLRStore.shared.versionsDirectory stringByAppendingPathComponent:version.identifier]) ?: @"") : @"",
     };
     __weak typeof(self) weakSelf = self;
     UIViewController *editor = [NCLRLauncherPageContent makeInstanceEditorWithValues:values
         colors:NCLRLauncherPageColors()
         action:^(NSString *action, NSDictionary *values) {
+            if (![action isEqual:@"saveInstance"]) return;
             NCLRVersionsController *controller = weakSelf;
             if (!controller) return;
-            if (!version && [action isEqual:@"importPack"]) {
-                [controller importPackTapped];
-                return;
-            }
-            if ([action isEqual:@"exportPack"]) {
-                [controller exportPackForVersion:version
-                              compatibilityMode:[values[@"compatibilityMode"] boolValue]];
-                return;
-            }
-            if (![action isEqual:@"saveInstance"]) return;
             [controller saveInstance:values editing:version];
         }];
     editor.modalPresentationStyle = UIModalPresentationPageSheet;
-    self.instanceEditor = editor;
     [self presentViewController:editor animated:YES completion:nil];
-}
-
-- (void)importPackTapped {
-    UTType *packType = [UTType typeWithIdentifier:@"dev.zrxmaxlnx.nclrpack"] ?: UTTypeData;
-    UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
-        initForOpeningContentTypes:@[packType] asCopy:YES];
-    picker.delegate = self;
-    [self.instanceEditor presentViewController:picker animated:YES completion:nil];
-}
-
-- (void)showPackProgress:(NSString *)title work:(id (^)(NSError **))work
-                 finish:(void (^)(id result))finish {
-    UIViewController *editor = self.instanceEditor;
-    if (!editor || editor.presentedViewController) return;
-    UIAlertController *progress = [UIAlertController alertControllerWithTitle:title message:nil
-        preferredStyle:UIAlertControllerStyleAlert];
-    [editor presentViewController:progress animated:YES completion:^{
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            NSError *error = nil;
-            id result = work(&error);
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [progress dismissViewControllerAnimated:YES completion:^{
-                    if (result) {
-                        finish(result);
-                    } else {
-                        NSString *message = [error.domain isEqual:@"NCLRInstancePack"]
-                            ? error.localizedDescription : @"请检查文件和剩余空间后重试。";
-                        [self showInstanceError:message];
-                    }
-                }];
-            });
-        });
-    }];
-}
-
-- (void)exportPackForVersion:(NCLRVersion *)version compatibilityMode:(BOOL)compatibilityMode {
-    if (!version || ![self canModifyInstance:version]) return;
-    NCLRStore *store = NCLRStore.shared;
-    if (![store ownsInstanceDirectory:version]) {
-        [self showInstanceError:@"无法读取这个实例。"];
-        return;
-    }
-    NSString *home = [store.versionsDirectory stringByAppendingPathComponent:version.identifier];
-    NSDictionary *instance = version.dictionary;
-    [self showPackProgress:@"正在导出…" work:^id(NSError **error) {
-        return NCLRCreateInstancePack(home, NCLRDocuments(), instance, compatibilityMode,
-                                      NCLRLocalModInfo, NCLRReadGameMenu, error);
-    } finish:^(NSURL *pack) {
-        self.pendingExportURL = pack;
-        UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
-            initForExportingURLs:@[pack] asCopy:YES];
-        picker.delegate = self;
-        [self.instanceEditor presentViewController:picker animated:YES completion:nil];
-    }];
-}
-
-- (void)importPackAtURL:(NSURL *)url {
-    if (!url) return;
-    if (![url.pathExtension.lowercaseString isEqual:@"nclrpack"]) {
-        [self showInstanceError:@"请选择 NCLR 整合包。"];
-        return;
-    }
-    NSString *stage = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
-    NSString *java = NCLRStore.shared.selected.javaProfile;
-    NSString *fallback = java.length ? [@"fabric" stringByAppendingString:java] : @"native26.3";
-    [self showPackProgress:@"正在导入…" work:^id(NSError **error) {
-        BOOL scoped = [url startAccessingSecurityScopedResource];
-        NSDictionary *info = NCLRStageInstancePack(url, stage, fallback, NCLRLocalModInfo, NCLRReadGameMenu, error);
-        if (scoped) [url stopAccessingSecurityScopedResource];
-        return info;
-    } finish:^(NSDictionary *info) {
-        if (![NCLRStore.shared installInstancePack:info stagedAt:stage]) {
-            [NSFileManager.defaultManager removeItemAtPath:stage error:nil];
-            [self showInstanceError:@"无法创建实例，请检查剩余空间。"];
-            return;
-        }
-        [self.instanceEditor dismissViewControllerAnimated:YES completion:^{
-            [self.pageContent updateValues:@{@"rows": NCLRLauncherVersionRows(NO)}];
-            if (info[@"menuNote"]) {
-                UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"整合包已导入"
-                    message:info[@"menuNote"] preferredStyle:UIAlertControllerStyleAlert];
-                [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-                [self presentViewController:alert animated:YES completion:nil];
-            }
-        }];
-    }];
-}
-
-- (void)clearPackExport {
-    if (!self.pendingExportURL) return;
-    [NSFileManager.defaultManager removeItemAtURL:self.pendingExportURL.URLByDeletingLastPathComponent error:nil];
-    self.pendingExportURL = nil;
-}
-
-- (void)documentPicker:(UIDocumentPickerViewController *)controller
-    didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
-    if (self.pendingExportURL) {
-        [self clearPackExport];
-        return;
-    }
-    // Providers differ on whether they call the delegate before or after
-    // dismissal. Wait for the editor to be free before presenting progress.
-    void (^begin)(void) = ^{
-        dispatch_async(dispatch_get_main_queue(), ^{ [self importPackAtURL:urls.firstObject]; });
-    };
-    if (controller.isBeingDismissed && [controller.transitionCoordinator animateAlongsideTransition:nil
-        completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> context) { begin(); }]) return;
-    if (controller.presentingViewController && !controller.isBeingDismissed) {
-        [controller dismissViewControllerAnimated:YES completion:begin];
-    } else {
-        begin();
-    }
-}
-
-- (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {
-    [self clearPackExport];
 }
 
 - (void)showInstanceError:(NSString *)message {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"无法完成操作" message:message
         preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
-    [(self.instanceEditor ?: self) presentViewController:alert animated:YES completion:nil];
+    [(self.presentedViewController ?: self) presentViewController:alert animated:YES completion:nil];
 }
 
 - (BOOL)canModifyInstance:(NCLRVersion *)version {
     if ([version.storageID isEqual:NCLRRunningInstanceID]) {
-        [self showInstanceError:@"该实例仍在运行，请先返回启动器。"];
+        [self showInstanceError:@"该实例仍在运行。请完全关闭并重新打开 NCLR 后再修改。"];
         return NO;
     }
     if (![NCLRStore.shared captureSharedSettings]) {
@@ -8902,9 +8356,9 @@ static NSArray<NSString *> *NCLRPackFiles(NSString *name, NSArray<NSString *> *e
     UIImage *icon = [values[@"icon"] isKindOfClass:UIImage.class] ? values[@"icon"] : nil;
     BOOL success = editing
         ? [NCLRStore.shared updateVersion:editing name:name profile:profile sharedResources:sharedResources
-                              sharedKeymap:sharedKeymap sharedGameSettings:sharedGameSettings icon:icon menu:values[@"menu"]]
+                              sharedKeymap:sharedKeymap sharedGameSettings:sharedGameSettings icon:icon]
         : [NCLRStore.shared addVersionNamed:name profile:profile sharedResources:sharedResources
-                              sharedKeymap:sharedKeymap sharedGameSettings:sharedGameSettings icon:icon menu:values[@"menu"]] != nil;
+                              sharedKeymap:sharedKeymap sharedGameSettings:sharedGameSettings icon:icon] != nil;
     if (!success) {
         [self showInstanceError:@"实例名称不能以点开头、包含斜杠或冒号。请检查名称、目录和可用空间。"];
         return;
@@ -8959,10 +8413,6 @@ static NSArray<NSString *> *NCLRPackFiles(NSString *name, NSArray<NSString *> *e
 
 @interface NCLRModsController : NCLRPageController <UIDocumentPickerDelegate>
 @property (nonatomic, copy) NSSet<NSString *> *versionWarnings;
-@property (nonatomic, copy) NSString *importKind;
-@property (nonatomic, copy) NSString *importHome;
-@property (nonatomic, copy) NSString *importProfile;
-- (void)importModOfKind:(NSString *)kind;
 @end
 
 @implementation NCLRModsController
@@ -8981,7 +8431,6 @@ static NSArray<NSString *> *NCLRPackFiles(NSString *name, NSArray<NSString *> *e
         @"rows": [self modRows],
     } action:^(NSString *action, NSDictionary *values) {
         if ([action isEqual:@"import"]) [weakSelf importMod];
-        else if ([action isEqual:@"reloadJars"]) [weakSelf reloadJars];
         else if ([action isEqual:@"semantic"]) [weakSelf showConversionReport:@[]];
         else if ([action isEqual:@"download"]) [weakSelf downloadTapped];
         else if ([action isEqual:@"details"]) [weakSelf showModAtIndex:[values[@"index"] integerValue]];
@@ -9002,49 +8451,11 @@ static NSArray<NSString *> *NCLRPackFiles(NSString *name, NSArray<NSString *> *e
     }
 }
 
-- (void)reloadJars {
-    NSString *home = NCLRInstanceHome();
-    NSString *profile = NCLRStore.shared.javaNativeProfile;
-    if (!profile.length || self.presentedViewController) return;
-    BOOL busy = [NCLRSemanticReview isBusyForHome:home] || [NCLRDownloadCenterController hasPendingInstallForHome:home];
-    UIAlertController *confirm = [UIAlertController alertControllerWithTitle:busy ? @"模组任务进行中" : @"从原始 JAR 重载？"
-        message:busy ? @"请等待当前转换或安装完成。" : @"重新转换当前版本已安装的全部 JAR，保留启用状态、原始文件和日志。旧的 AI 结果将失效，随后重新分析已启用的模组。"
-        preferredStyle:UIAlertControllerStyleAlert];
-    [confirm addAction:[UIAlertAction actionWithTitle:busy ? @"好" : @"取消" style:UIAlertActionStyleCancel handler:nil]];
-    if (!busy) [confirm addAction:[UIAlertAction actionWithTitle:@"重载" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-        if (![home isEqual:NCLRInstanceHome()] || ![profile isEqual:NCLRStore.shared.javaNativeProfile]) return;
-        UIAlertController *progress = [UIAlertController alertControllerWithTitle:@"正在重载 JAR…" message:@"正在核对原件并重新生成转换包" preferredStyle:UIAlertControllerStyleAlert];
-        [self presentViewController:progress animated:YES completion:^{
-            [NCLRSemanticReview reloadHome:home profile:profile completion:^(NSString *problem) {
-                [progress dismissViewControllerAnimated:YES completion:^{
-                    if (![home isEqual:NCLRInstanceHome()] || ![profile isEqual:NCLRStore.shared.javaNativeProfile]) return;
-                    [NCLRStore.shared reloadMods];
-                    [self.pageContent updateValues:@{@"rows":[self modRows]}];
-                    if (!problem) { [self showConversionReport:@[]]; return; }
-                    UIAlertController *error = [UIAlertController alertControllerWithTitle:@"重载失败" message:problem preferredStyle:UIAlertControllerStyleAlert];
-                    [error addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-                    [self presentViewController:error animated:YES completion:nil];
-                }];
-            }];
-        }];
-    }]];
-    [self presentViewController:confirm animated:YES completion:nil];
-}
-
 - (void)showConversionReport:(NSArray<NSString *> *)failures {
     NSString *profile = NCLRStore.shared.javaNativeProfile;
     if (!profile.length || self.presentedViewController) return;
-    NSString *home = NCLRInstanceHome();
-    __weak typeof(self) weakSelf = self;
-    UIViewController *controller = [NCLRSemanticReview controllerWithHome:home
-        profile:profile failures:failures accent:NCLRConversionAccent() action:^(NSString *kind) {
-            if (![@[@"report", @"jar"] containsObject:kind] || [NCLRSemanticReview isBusyForHome:home]) return;
-            [weakSelf dismissViewControllerAnimated:YES completion:^{
-                if ([home isEqual:NCLRInstanceHome()] && [profile isEqual:NCLRStore.shared.javaNativeProfile]) {
-                    [weakSelf importModOfKind:kind];
-                }
-            }];
-        }];
+    UIViewController *controller = [NCLRSemanticReview controllerWithHome:NCLRInstanceHome()
+        profile:profile failures:failures];
     [self presentViewController:controller animated:YES completion:nil];
 }
 
@@ -9055,34 +8466,23 @@ static NSArray<NSString *> *NCLRPackFiles(NSString *name, NSArray<NSString *> *e
                             mod.path.stringByDeletingLastPathComponent.lastPathComponent, mod.name, mod.size / 1024];
         BOOL warning = mod.versionMismatch || [self.versionWarnings containsObject:mod.identifier];
         NSString *title = mod.jarProfile ? [mod.name.stringByDeletingPathExtension stringByAppendingString:@" · JAR"] : mod.name;
-        if (mod.stateDeclaration) title = @"Fabric 方块状态声明";
-        else if (mod.stateReport) title = @"Fabric 方块状态报告";
         [rows addObject:@{@"id": mod.path, @"title": title, @"detail": detail,
-                          @"converted": @(mod.jarProfile), @"stateReport": @(mod.stateReport || mod.stateDeclaration),
                           @"warning": @(warning), @"index": @(index), @"enabled": @(mod.enabled)}];
     }];
     return rows;
 }
 
-- (void)importMod { [self importModOfKind:@"all"]; }
-
-- (void)importModOfKind:(NSString *)kind {
-    self.importKind = kind;
-    self.importHome = NCLRInstanceHome();
-    self.importProfile = NCLRStore.shared.javaNativeProfile ?: @"";
+- (void)importMod {
     UTType *hmod = [UTType typeWithFilenameExtension:@"hmod"];
     if (!hmod) return;
     UTType *jar = NCLRStore.shared.javaNativeServer ? [UTType typeWithFilenameExtension:@"jar"] : nil;
     UTType *table = [NCLRStore.shared.javaNativeProfile isEqual:@"1.21.1"]
         ? [UTType typeWithFilenameExtension:@"tsv"] : nil;
-    UTType *declaration = jar ? UTTypeJSON : nil;
-    NSArray<UTType *> *types = jar ? (table ? @[hmod, jar, table, declaration] : @[hmod, jar, declaration]) : @[hmod];
-    if ([kind isEqual:@"report"] && jar) types = table ? @[hmod, table, declaration] : @[hmod, declaration];
-    if ([kind isEqual:@"jar"] && jar) types = @[jar];
+    NSArray<UTType *> *types = jar ? (table ? @[hmod, jar, table] : @[hmod, jar]) : @[hmod];
     UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
         initForOpeningContentTypes:types asCopy:YES];
     picker.delegate = self;
-    picker.allowsMultipleSelection = ![kind isEqual:@"report"];
+    picker.allowsMultipleSelection = YES;
     [self presentViewController:picker animated:YES completion:nil];
 }
 
@@ -9105,57 +8505,20 @@ static NSArray<NSString *> *NCLRPackFiles(NSString *name, NSArray<NSString *> *e
     }
 }
 
-- (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {
-    if ([self.importKind isEqual:@"all"]) return;
-    [controller dismissViewControllerAnimated:YES completion:^{ [self showConversionReport:@[]]; }];
-}
-
 - (void)importModFiles:(NSArray<NSURL *> *)urls {
-    if (![self.importHome isEqual:NCLRInstanceHome()] ||
-        ![self.importProfile isEqual:(NCLRStore.shared.javaNativeProfile ?: @"")]) return;
-    NSString *kind = self.importKind;
-    BOOL java = NCLRStore.shared.javaNativeServer;
+    // Keep the selected version fixed while the batch is being converted.
+    BOOL analyze = NCLRStore.shared.javaNativeServer && [urls indexOfObjectPassingTest:
+        ^BOOL(NSURL *url, NSUInteger idx, BOOL *stop) {
+            return [@[@"jar", @"tsv"] containsObject:url.pathExtension.lowercaseString];
+        }] != NSNotFound;
     UIAlertController *progress = [UIAlertController alertControllerWithTitle:@"正在导入模组"
         message:nil preferredStyle:UIAlertControllerStyleAlert];
     [self presentViewController:progress animated:YES completion:^{
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             NSMutableDictionary<NSString *, NSString *> *installed = [NSMutableDictionary dictionary];
             NSMutableArray<NSString *> *failures = [NSMutableArray array];
-            NSMutableArray<NSURL *> *ordinary = [NSMutableArray array];
-            NSMutableArray<NSURL *> *reports = [NSMutableArray array];
-            BOOL analyze = ![kind isEqual:@"all"];
-            for (NSURL *url in urls) {
-                NSString *ext = url.pathExtension.lowercaseString;
-                BOOL report = [ext isEqual:@"tsv"] || [ext isEqual:@"json"];
-                if ([ext isEqual:@"hmod"]) {
-                    NSDictionary *info = NCLRLocalModInfo(url.path);
-                    report = [info[@"stateReport"] boolValue] || [info[@"stateDeclaration"] boolValue];
-                }
-                if (([kind isEqual:@"report"] && !report) || ([kind isEqual:@"jar"] && ![ext isEqual:@"jar"])) {
-                    [failures addObject:[kind isEqual:@"report"] ? @"请选择状态报告 HMOD、nclr-states.tsv 或方块状态声明（.json）。" : @"请选择原始 JAR。"];
-                    continue;
-                }
-                analyze |= java && (report || [ext isEqual:@"json"] || [ext isEqual:@"jar"]);
-                [(report ? reports : ordinary) addObject:url];
-            }
-            if (reports.count > 1) {
-                [failures addObject:@"一次只可导入一份状态报告或声明。已保留当前状态报告或声明。"];
-                [reports removeAllObjects];
-            }
             NSUInteger index = 0;
-            for (NSURL *url in [ordinary arrayByAddingObjectsFromArray:reports]) {
-                // A report must see the newly imported JARs even when selected first.
-                if (url == reports.firstObject && installed.count) {
-                    NSMutableSet *ids = [NSMutableSet set];
-                    for (NSString *path in installed) {
-                        NSDictionary *info = NCLRLocalModInfo(path);
-                        if ([info[@"jarProfile"] boolValue] && info[@"id"]) [ids addObject:info[@"id"]];
-                    }
-                    if (!NCLRUpdateModSwitches(ids, @YES, nil)) {
-                        [failures addObject:@"无法启用新模组，已保留当前状态报告。"];
-                        continue;
-                    }
-                }
+            for (NSURL *url in urls) {
                 @autoreleasepool {
                     NSString *status = [NSString stringWithFormat:@"%lu / %lu\n%@",
                         (unsigned long)++index, (unsigned long)urls.count, url.lastPathComponent];
@@ -9189,8 +8552,7 @@ static NSArray<NSString *> *NCLRPackFiles(NSString *name, NSArray<NSString *> *e
             if (!installed[mod.path]) continue;
             [NCLRStore.shared setMod:mod enabled:YES];
             [installed removeObjectForKey:mod.path];
-            if (mod.enabled) imported++;
-            else [failures addObject:[mod.name stringByAppendingString:@" · 无法启用，请检查模组配置"]];
+            imported++;
         }
         for (NSString *file in installed.allValues) {
             [failures addObject:[file stringByAppendingString:@" · 无法读取导入的模组"]];
@@ -9273,28 +8635,7 @@ static NSArray<NSString *> *NCLRPackFiles(NSString *name, NSArray<NSString *> *e
 
 - (void)setModAtIndex:(NSInteger)index enabled:(BOOL)enabled {
     if (index < 0 || index >= (NSInteger)NCLRStore.shared.mods.count) return;
-    NCLRMod *mod = NCLRStore.shared.mods[index];
-    if (enabled && mod.stateReport) {
-        NSString *home = NCLRInstanceHome();
-        NSString *profile = NCLRStore.shared.javaNativeProfile;
-        UIAlertController *progress = [UIAlertController alertControllerWithTitle:@"正在核对状态报告"
-            message:nil preferredStyle:UIAlertControllerStyleAlert];
-        [self presentViewController:progress animated:YES completion:^{
-            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-                NSString *issue = NCLRReportError(mod.path, home, profile);
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    [progress dismissViewControllerAnimated:YES completion:^{
-                        if (![home isEqual:NCLRInstanceHome()] || ![profile isEqual:NCLRStore.shared.javaNativeProfile]) return;
-                        if (!issue) [NCLRStore.shared setMod:mod enabled:YES];
-                        [self.pageContent updateValues:@{@"rows": [self modRows]}];
-                        [self showConversionReport:issue ? @[issue] : @[]];
-                    }];
-                });
-            });
-        }];
-        return;
-    }
-    [NCLRStore.shared setMod:mod enabled:enabled];
+    [NCLRStore.shared setMod:NCLRStore.shared.mods[index] enabled:enabled];
     [self.pageContent updateValues:@{@"rows": [self modRows]}];
 }
 @end
@@ -10531,7 +9872,7 @@ static const CGFloat NCLRLauncherSidebarWidth = 228.0;
     self.mouseLookSensitivitySlider = [self sliderWithMinimum:0.5 maximum:10 value:preferences.mouseLookSensitivity
         label:@"外接鼠标视角灵敏度倍率" action:@selector(mouseLookSensitivityChanged:)];
 
-    NSString *bundleVersion = [NSBundle mainBundle].infoDictionary[@"NCLRVersionName"] ?: @"V2.5.2";
+    NSString *bundleVersion = [NSBundle mainBundle].infoDictionary[@"NCLRVersionName"] ?: @"V2.1.4";
     __weak typeof(self) weakSelf = self;
     [self hostPage:@"settings" values:@{
         @"theme": theme, @"source": source, @"downloadConcurrency": downloadConcurrency, @"wasm": wasm, @"motion": motion,
@@ -10677,7 +10018,6 @@ static const CGFloat NCLRLauncherSidebarWidth = 228.0;
     if (index < 0 || index > 2) return;
     NSInteger mib = 32 << index;
     [NSUserDefaults.standardUserDefaults setInteger:mib forKey:kNCLRGuestStackKey];
-    [NCLRStore.shared prepareEnabledWasm];
     [self.pageContent updateValues:@{@"guestStackValue": [NSString stringWithFormat:@"%ld MiB", (long)mib]}];
 }
 
@@ -14323,9 +13663,8 @@ static void NCLRObserveHomeIndicatorTouches(UIEvent *event) {
 
 @implementation NCLRApplication
 - (void)sendEvent:(UIEvent *)event {
-    if ((event.type == UIEventTypeTouches &&
-        [event.allTouches.anyObject.window isKindOfClass:NCLRLoadingWindow.class]) ||
-        [event.allTouches.anyObject.window isKindOfClass:NCLRMenuWindow.class]) {
+    if (event.type == UIEventTypeTouches &&
+        [event.allTouches.anyObject.window isKindOfClass:NCLRLoadingWindow.class]) {
         [super sendEvent:event];
         return;
     }
@@ -14692,62 +14031,6 @@ static void NCLRTextInputEndHook(void) {
 // One file may hold the mod's whole bulk-data allowance (128 MiB).
 static const unsigned long long NCLRDataFileMaxBytes = 128ULL << 20;
 
-// Opt in with pick_data_files(mod_id, &["nclrimagepng".into()]).
-// Read nclr-image.png only after Done { copied: 1 }. Existing extension
-// lists keep their original byte-for-byte copy semantics.
-static BOOL NCLRImportImagePNG(NSURL *url, NSString *directory) {
-    NSFileManager *fm = NSFileManager.defaultManager;
-    NSDictionary *attrs = [fm attributesOfItemAtPath:url.path error:nil];
-    if (!url.isFileURL || ![attrs.fileType isEqualToString:NSFileTypeRegular] ||
-        !attrs.fileSize || attrs.fileSize > NCLRDataFileMaxBytes) return NO;
-
-    NSDictionary *options = @{(__bridge NSString *)kCGImageSourceShouldCache: @NO};
-    CGImageSourceRef source = CGImageSourceCreateWithURL((__bridge CFURLRef)url,
-                                                         (__bridge CFDictionaryRef)options);
-    if (!source) return NO;
-    NSDictionary *props = CGImageSourceGetCount(source) ?
-        CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, NULL)) : nil;
-    uint64_t w = [props[(__bridge NSString *)kCGImagePropertyPixelWidth] unsignedLongLongValue];
-    uint64_t h = [props[(__bridge NSString *)kCGImagePropertyPixelHeight] unsignedLongLongValue];
-    if (!w || !h || w > 32768 || h > 32768 || w * h > 100000000ULL) {
-        CFRelease(source);
-        return NO;
-    }
-    // Decode the first frame at display size, applying EXIF rotation before export.
-    NSDictionary *thumb = @{
-        (__bridge NSString *)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
-        (__bridge NSString *)kCGImageSourceCreateThumbnailWithTransform: @YES,
-        (__bridge NSString *)kCGImageSourceThumbnailMaxPixelSize: @2048,
-        (__bridge NSString *)kCGImageSourceShouldCacheImmediately: @YES
-    };
-    CGImageRef image = CGImageSourceCreateThumbnailAtIndex(source, 0, (__bridge CFDictionaryRef)thumb);
-    BOOL complete = CGImageSourceGetStatusAtIndex(source, 0) == kCGImageStatusComplete;
-    CFRelease(source);
-    if (!image) return NO;
-    if (!complete || CGImageGetWidth(image) > 2048 || CGImageGetHeight(image) > 2048 ||
-        ![fm createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:nil]) {
-        CGImageRelease(image);
-        return NO;
-    }
-    NSString *path = [directory stringByAppendingPathComponent:@"nclr-image.png"];
-    NSString *tmp = [directory stringByAppendingPathComponent:
-        [@".nclr-image-" stringByAppendingString:NSUUID.UUID.UUIDString]];
-    CGImageDestinationRef sink = CGImageDestinationCreateWithURL(
-        (__bridge CFURLRef)[NSURL fileURLWithPath:tmp], (__bridge CFStringRef)UTTypePNG.identifier, 1, NULL);
-    BOOL ok = NO;
-    if (sink) {
-        CGImageDestinationAddImage(sink, image, NULL);
-        ok = CGImageDestinationFinalize(sink);
-        CFRelease(sink);
-    }
-    CGImageRelease(image);
-    unsigned long long size = [fm attributesOfItemAtPath:tmp error:nil].fileSize;
-    if (ok && size && size <= (24ULL << 20) &&
-        rename(tmp.fileSystemRepresentation, path.fileSystemRepresentation) == 0) return YES;
-    [fm removeItemAtPath:tmp error:nil];
-    return NO;
-}
-
 /// Presents the system file picker for a client mod's `ClientHost::pick_data_files` request
 /// and copies the chosen files into the mod's `data_files()` directory.
 // A folder import publishes one complete package, never a partially copied tree.
@@ -14860,11 +14143,9 @@ static BOOL NCLRImportModelFolder(NSURL *url, NSString *destination) {
     }
     NSMutableArray<UTType *> *types = [NSMutableArray array];
     BOOL folder = [extensions isEqualToArray:@[@"ysmfolder"]];
-    BOOL imagePNG = [extensions isEqualToArray:@[@"nclrimagepng"]];
-    if (imagePNG) [types addObject:UTTypeImage];
     if (folder) [types addObject:UTTypeFolder];
     for (NSString *extension in extensions) {
-        if (folder || imagePNG) break;
+        if (folder) break;
         UTType *type = [UTType typeWithFilenameExtension:extension];
         if (type) [types addObject:type];
     }
@@ -14875,7 +14156,7 @@ static BOOL NCLRImportModelFolder(NSURL *url, NSString *destination) {
     UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
         initForOpeningContentTypes:types asCopy:!folder];
     picker.delegate = self;
-    picker.allowsMultipleSelection = !folder && !imagePNG;
+    picker.allowsMultipleSelection = !folder;
     // The touch overlay sits above the game window and would take the picker's taps.
     [NCLRHardwareInput.shared setTouchOverlayEnabled:NO];
     NCLRLog(@"file picker: request %llu types=%lu destination=%@",
@@ -14887,25 +14168,6 @@ static BOOL NCLRImportModelFolder(NSURL *url, NSString *destination) {
     uint64_t request = self.request;
     NSString *destination = self.destination;
     NSArray<NSString *> *extensions = self.extensions ?: @[];
-    if ([extensions isEqualToArray:@[@"nclrimagepng"]] && urls.count && destination.length) {
-        NSURL *url = urls.firstObject;
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-            @autoreleasepool {
-                BOOL scope = [url startAccessingSecurityScopedResource];
-                __block BOOL ok = NO;
-                NSFileCoordinator *reader = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
-                [reader coordinateReadingItemAtURL:url options:0 error:nil byAccessor:^(NSURL *local) {
-                    ok = NCLRImportImagePNG(local, destination);
-                }];
-                if (scope) [url stopAccessingSecurityScopedResource];
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    [NCLRHardwareInput.shared setTouchOverlayEnabled:YES];
-                    horizon_ios_file_picker_done(request, ok ? 1 : -1);
-                });
-            }
-        });
-        return;
-    }
     if ([extensions isEqualToArray:@[@"ysmfolder"]] && urls.count && destination.length) {
         NSURL *folder = urls.firstObject;
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{

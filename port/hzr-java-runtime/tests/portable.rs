@@ -38,7 +38,6 @@ fn compare_with_jdk() {
     );
     let values = [0, 1, -9, 4, 7, i32::MIN, i32::MAX];
     let out = Command::new("java")
-        .arg("-Dstdout.encoding=UTF-8")
         .arg("-cp")
         .arg(&root)
         .arg("Probe")
@@ -66,10 +65,9 @@ fn compare_with_jdk() {
         actual.push('\n');
         vm.collect(&[]).unwrap();
     }
-    assert_eq!(actual, String::from_utf8(out.stdout).unwrap().replace("\r\n", "\n"));
+    assert_eq!(actual, String::from_utf8(out.stdout).unwrap());
     let lambda_values = [-3, 0, 4];
     let expected = Command::new("java")
-        .arg("-Dstdout.encoding=UTF-8")
         .arg("-cp")
         .arg(&root)
         .arg("Probe")
@@ -91,17 +89,7 @@ fn compare_with_jdk() {
         actual.push('\n');
         vm.collect(&[]).unwrap();
     }
-    assert_eq!(actual, String::from_utf8(expected.stdout).unwrap().replace("\r\n", "\n"));
-    // System.nanoTime has an arbitrary origin. Even the first read can
-    // advance between initializing the host clock and sampling it.
-    let clock = Method::new("Probe", "clock", "()J");
-    let J(first) = vm.call_static(&mut (), &clock, &[]).unwrap() else {
-        panic!("nanoTime must return a long");
-    };
-    let J(next) = vm.call_static(&mut (), &clock, &[]).unwrap() else {
-        panic!("nanoTime must return a long");
-    };
-    assert!(next.wrapping_sub(first) >= 0);
+    assert_eq!(actual, String::from_utf8(expected.stdout).unwrap());
     for (name, desc, args, why) in [
         ("unsupported", "()J", vec![], "unbound"),
         ("huge", "()[I", vec![], "array limit"),

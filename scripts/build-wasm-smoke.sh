@@ -6,23 +6,19 @@
 # layout check and initializes. Its output is test input, never an IPA resource.
 #
 # Inputs:
-#   HORIZON_DIR  prepared Horizon checkout (see scripts/build-paths.sh)
+#   HORIZON_DIR  prepared Horizon checkout (default: .local/horizon)
 #   TOOL         cargo-horizon-mod binary (default: fast build of that checkout)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PROJECT="$ROOT/fixtures/wasm-smoke"
-source "$ROOT/scripts/build-paths.sh"
-TOOL="${TOOL:-$TARGET_DIR/fast/cargo-horizon-mod}"
+HORIZON_DIR="${HORIZON_DIR:-$ROOT/.local/horizon}"
+STAGE="$HORIZON_DIR/target/wasm-smoke"
+TOOL="${TOOL:-$HORIZON_DIR/target/fast/cargo-horizon-mod}"
 OUTPUT="$PROJECT/wasm_smoke.hmod"
 
-# Keep existing local toolchains usable, and fall back to the host on a new checkout.
-if [ -z "${RUSTUP_HOME:-}" ] && [ -d "$ROOT/.local/rustup/toolchains" ]; then
-    export RUSTUP_HOME="$ROOT/.local/rustup"
-fi
-if [ -z "${CARGO_HOME:-}" ] && [ -d "$ROOT/.local/cargo-home/registry" ]; then
-    export CARGO_HOME="$ROOT/.local/cargo-home"
-fi
+export RUSTUP_HOME="${RUSTUP_HOME:-$ROOT/.local/rustup}"
+export CARGO_HOME="${CARGO_HOME:-$ROOT/.local/cargo-home}"
 export PATH="$HOME/.cargo/bin:$PATH"
 
 test -d "$HORIZON_DIR/crates/horizon-mod-api" || {
@@ -34,9 +30,7 @@ if [ ! -x "$TOOL" ]; then
     exit 1
 fi
 
-mkdir -p "$HORIZON_DIR/target"
-STAGE="$(mktemp -d "$HORIZON_DIR/target/wasm-smoke.XXXXXX")"
-trap 'rm -rf "$STAGE"' EXIT
+rm -rf "$STAGE"
 rsync -a --exclude target --exclude '*.hmod' "$PROJECT/" "$STAGE/"
 python3 - "$STAGE/Cargo.toml" <<'PY'
 import sys
@@ -48,7 +42,7 @@ path.write_text(path.read_text().replace(
 ))
 PY
 
-(cd "$STAGE" && unset CARGO_TARGET_DIR && "$TOOL" horizon-mod build --wasm)
+(cd "$STAGE" && "$TOOL" horizon-mod build --wasm)
 cp "$STAGE/target/horizon-mod/wasm_smoke.hmod" "$OUTPUT"
 
 python3 - "$STAGE/horizon-mod.toml" "$PROJECT/horizon-mod.toml" <<'PY'

@@ -97,7 +97,7 @@ NSDictionary *NCLRCommunityLink(NSURL *url) {
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
     willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLRequest *)request
     completionHandler:(void (^)(NSURLRequest *))completionHandler {
-    BOOL allowed = self.sink && ++self.redirects <= 10 &&
+    BOOL allowed = self.sink && ++self.redirects <= 3 &&
         nclr_community_asset_redirect(self.original.UTF8String, request.URL.absoluteString.UTF8String);
     if (!allowed) self.failure = @"服务器重定向超出了允许的下载范围。";
     completionHandler(allowed ? request : nil);
@@ -110,8 +110,9 @@ NSDictionary *NCLRCommunityLink(NSURL *url) {
     if (http.statusCode != 200) {
         if (!self.failure) self.failure = [NSString stringWithFormat:@"服务器响应 HTTP %ld。", (long)http.statusCode];
     } else if (response.expectedContentLength >= 0 &&
-        (uint64_t)response.expectedContentLength > self.cap) {
-        self.failure = @"下载内容超过允许的大小。";
+        ((uint64_t)response.expectedContentLength > self.cap ||
+         (self.exact && (uint64_t)response.expectedContentLength != self.cap))) {
+        self.failure = @"响应大小与注册中心记录不一致。";
     }
     completionHandler(self.failure ? NSURLSessionResponseCancel : NSURLSessionResponseAllow);
 }
@@ -217,18 +218,8 @@ NSDictionary *NCLRCommunityLink(NSURL *url) {
             }
         });
     }
-    NSDictionary *result = CommunityResult(nclr_community_call(self.core, CommunityJSON(request).UTF8String))
+    return CommunityResult(nclr_community_call(self.core, CommunityJSON(request).UTF8String))
         ?: @{@"error": @"注册中心客户端返回了无法读取的结果。"};
-    if ([request[@"op"] isEqual:@"install"] && [result[@"value"] isKindOfClass:NSDictionary.class]) {
-        NSString *name = CommunityString(result[@"value"][@"installedFile"]);
-        if (name.length && [name isEqual:name.lastPathComponent] && [name.pathExtension isEqual:@"hmod"]) {
-            NSString *path = [[self.home stringByAppendingPathComponent:@"horizon-mods"] stringByAppendingPathComponent:name];
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [NSNotificationCenter.defaultCenter postNotificationName:@"NCLRInstalledMod" object:path];
-            });
-        }
-    }
-    return result;
 }
 
 - (void)send:(NSDictionary *)request completion:(NCLRCommunityResult)completion {
@@ -338,7 +329,7 @@ NSDictionary *NCLRCommunityLink(NSURL *url) {
     }
     NSURL *staging = [self.support URLByAppendingPathComponent:@"staging" isDirectory:YES];
     NSURL *file = [staging URLByAppendingPathComponent:[NSUUID.UUID.UUIDString stringByAppendingPathExtension:@"part"]];
-    [self get:urls[index] size:size exact:YES into:file timeout:MIN(300, remaining) completion:^(NSData *unused, NSString *transportError) {
+    [self get:urls[index] size:size exact:YES into:file timeout:MIN(45, remaining) completion:^(NSData *unused, NSString *transportError) {
         NSString *failure = transportError;
         if (!failure) failure = [self invoke:[self request:@"verifyDownload" selection:selection staging:file]][@"error"];
         if (failure) {
@@ -374,7 +365,7 @@ NSDictionary *NCLRCommunityLink(NSURL *url) {
             NSDictionary *plan = [self invoke:[self request:@"plan" selection:selection staging:nil]];
             if (plan[@"error"]) { finish(nil, plan[@"error"]); return; }
             [self downloadFrom:plan[@"value"][@"urls"] index:0 size:[plan[@"value"][@"size"] unsignedIntegerValue]
-                     selection:selection deadline:NSProcessInfo.processInfo.systemUptime + 600
+                     selection:selection deadline:NSProcessInfo.processInfo.systemUptime + 100
                      lastError:nil completion:finish];
         }];
     });
@@ -741,13 +732,11 @@ static UITableViewCell *CommunityCell(NSString *title, NSString *detail, BOOL ac
     if (row.section == 0) {
         NSNumber *revision = self.catalog[@"revision"];
         NSArray *warnings = self.catalog[@"warnings"];
-        NSArray *registryIssues = self.catalog[@"registryIssues"];
         NSMutableArray *lines = [NSMutableArray array];
         if (self.status.length) [lines addObject:self.status];
         if (revision) [lines addObject:[NSString stringWithFormat:@"已验证修订 %@ · Minecraft %@ · API %@",
             revision, self.catalog[@"game"], self.catalog[@"api"]]];
         if (warnings.count) [lines addObject:[NSString stringWithFormat:@"%lu 个本地模组版本已撤销。", (unsigned long)warnings.count]];
-        if (registryIssues.count) [lines addObject:[NSString stringWithFormat:@"%lu 个注册表条目已隔离，不影响其他模组。", (unsigned long)registryIssues.count]];
         if (!self.items.count && !self.updating && revision) [lines addObject:@"没有符合条件的项目。可以清除筛选或更改搜索词。"];
         return CommunityCell(@"NCLR Mods", [lines componentsJoinedByString:@"\n"], NO);
     }

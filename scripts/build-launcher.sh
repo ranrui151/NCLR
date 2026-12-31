@@ -4,60 +4,23 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-cd "$ROOT"
-source "$ROOT/scripts/ios-swift-support.sh"
-nclr_configure_ios_toolchain
-export RUST_TARGET
-export PATH="$HOME/.cargo/bin:$PATH"
-if [ "$#" -gt 1 ]; then echo "Expected at most one build mode" >&2; exit 2; fi
-
-# A release is the default. --dev may use a verified release engine for UI-only edits.
-# --prebuilt is the explicit, externally verified legacy library path.
-# A caller that prepared an engine outside this driver may already be building
-# against it. Keep that explicit legacy path read-only and never issue a receipt.
-if [ "$#" = 0 ] && [ -n "${HORIZON_DIR:-}" ] && [ ! -f "$HORIZON_DIR/.nclr-prepared.json" ] &&
-   [ -f "${CARGO_TARGET_DIR:-$HORIZON_DIR/target}/$RUST_TARGET/${PROFILE:-release}/libhorizon_ios.a" ]; then
-    set -- --prebuilt
-fi
-case "${1:-}" in
-    --dev)
-        export NCLR_NATIVE_PROFILE=fast
-        if [ -z "${PROFILE:-}" ]; then export PROFILE=fast NCLR_PREFER_RELEASE=1; fi
-        ;;
-    --prebuilt)
-        : "${HORIZON_DIR:?Specify the externally verified engine tree}"
-        echo "Using externally verified library. No automatic cache receipt will be issued." >&2
-        bash scripts/prepare-horizon.sh --compare
-        ;;
-    --package-prepared)
-        : "${NCLR_EXPECTED_ENGINE:?Internal packaging step}"
-        : "${NCLR_EXPECTED_VERIFIER:?Internal packaging step}"
-        ;;
-    ''|--engine-only) export NCLR_NATIVE_PROFILE="${PROFILE:-release}" ;;
-    *) echo "usage: build-launcher.sh [--dev|--engine-only|--prebuilt]" >&2; exit 2 ;;
-esac
-export PROFILE="${PROFILE:-release}"
-case "$PROFILE" in release|fast) ;; *) echo "Expected PROFILE=release or fast" >&2; exit 2 ;; esac
-case "${1:-}" in
-    --engine-only) exec bash scripts/prepare-horizon.sh --engine ;;
-    --prebuilt|--package-prepared) ;;
-    *)
-        # Check before a potentially cold build. The IPA verifier checks again after linking.
-        bash scripts/check-launcher-source.sh
-        python3 scripts/wasm-std.py "${WASM_STD_DIR-$ROOT/ios/wasm-std}"
-        exec bash scripts/prepare-horizon.sh --launcher
-        ;;
-esac
+HORIZON_DIR="${HORIZON_DIR:-$ROOT/.local/horizon}"
 TARGET_DIR="${CARGO_TARGET_DIR:-$HORIZON_DIR/target}"
+# Ship the engine with thin LTO and one codegen unit; `fast` is for iteration.
+PROFILE="${PROFILE:-release}"
 MAIN_SOURCE="$ROOT/ios/main_l1.m"
 BUILD_NUMBER="${BUILD_NUMBER:-$(date -u +%Y%m%d%H%M)}"
-if [ "${NCLR_NATIVE_PROFILE:-$PROFILE}" = fast ] || [ "$PROFILE" = fast ]; then
-    IPA_NAME="${IPA_NAME:-NCLR-dev-unsigned.ipa}"
-else
-    IPA_NAME="${IPA_NAME:-NCLR-unsigned.ipa}"
-fi
+IPA_NAME="${IPA_NAME:-NCLR-unsigned.ipa}"
 DIST_DIR="${DIST_DIR:-$ROOT/dist}"
 BUILD_DIR="${BUILD_DIR:-$ROOT/build-nclr}"
+
+source "$ROOT/scripts/ios-swift-support.sh"
+nclr_configure_ios_toolchain
+
+mkdir -p "$DIST_DIR"
+
+cd "$ROOT"
+bash scripts/check-launcher-source.sh "$MAIN_SOURCE"
 
 if [ ! -f "$TARGET_DIR/$RUST_TARGET/$PROFILE/libhorizon_ios.a" ]; then
     echo "missing static library: $TARGET_DIR/$RUST_TARGET/$PROFILE/libhorizon_ios.a" >&2
@@ -84,7 +47,6 @@ IPA="$DIST_DIR/$IPA_NAME"
 MANIFEST="$DIST_DIR/${IPA_NAME%.ipa}.manifest.json"
 python3 - "$ROOT" "$MAIN_SOURCE" "$IPA" "$MANIFEST" "$BUILD_NUMBER" "$PROFILE" "$IOS_TARGET" <<'PY'
 import hashlib
-import os
 import json
 import subprocess
 import sys
@@ -108,10 +70,7 @@ sources = [
     source, root / "ios/NCLRSidebar.swift", root / "ios/NCLRSidebar.h",
     root / "ios/NCLRSkyIsland.mm", root / "ios/NCLRSkyIsland.h",
     root / "ios/NCLRHomeAppearance.swift",
-    root / "ios/NCLRLauncherNotices.swift",
     root / "ios/NCLRLauncherPageContent.swift", root / "ios/NCLRLauncherPageContent.h",
-    root / "ios/NCLRGameMenu.swift", *sorted((root / "ios").glob("NCLRMenu*.swift")),
-    root / "ios/NCLRInstancePack.m", root / "ios/NCLRInstancePack.h",
     root / "ios/NCLRSemanticCore.swift", root / "ios/NCLRSemanticProgress.swift",
     root / "ios/NCLRModelSettings.swift", root / "ios/NCLRSemanticReview.swift", root / "ios/NCLRConversionActivity.swift",
     root / "scripts/build-launcher.sh", root / "scripts/check-launcher-source.sh",
@@ -122,12 +81,6 @@ sources = [
     root / "ios/NCLRResourceDownloader.m", root / "ios/NCLRResourceDownloader.h",
     root / "ios/Info-launcher.plist", root / "ios/NCLRG.icon/icon.json",
     root / "port/horizon-ios/Cargo.toml", root / "port/horizon-ios/src/lib.rs",
-    root / "patches/nclr-menu-studio.patch", root / "patches/nclr-game-menu.patch", root / "patches/nclr-menu-backgrounds.patch", root / "port/hzr-menu/Cargo.toml",
-    root / "port/menu-background/custom.rs",
-    *sorted((root / "port/hzr-menu/src").glob("*.rs")),
-    root / "patches/nclr-voice.patch", root / "port/nclr-voice/Cargo.toml",
-    *sorted((root / "port/nclr-voice/src").glob("*.rs")),
-    *sorted((root / "port/nclr-voice/icons").glob("*.png")),
     root / "port/hzr-p2p/Cargo.toml",
     *sorted((root / "port/hzr-p2p/src").glob("*.rs")),
     root / "port/hzr-community/Cargo.toml", root / "port/hzr-community/src/lib.rs",
@@ -136,14 +89,7 @@ sources = [
     root / "ios/NCLRAuthSession.m", root / "ios/NCLRAuthSession.h",
     root / "scripts/ios-swift-support.sh", root / "ios/build.sh",
     root / "ios/NCLRTouchpad.m", root / "ios/NCLRTouchpad.h",
-    root / "scripts/build-paths.sh", root / "scripts/verify-wasm-std.sh",
-    root / "scripts/wasm-std.py", root / "scripts/verify-wasm-ipa.py", root / "scripts/build-wasm-smoke.sh",
-    root / "scripts/build_cache.py", root / "scripts/build_engine.py",
-    root / "scripts/prepare_horizon.py", root / "scripts/native_cache.py",
     root / "scripts/prepare-horizon.sh", root / "patches/nclr-engine-2da1c007.patch",
-    root / "patches/nclr-server-preset.patch",
-    root / "patches/nclr-tnt-motion.patch",
-    root / "patches/nclr-redstone-parity.patch",
     root / "patches/nclr-ios-launch-diagnostics.patch",
     root / "patches/nclr-mob-navigation-mode.patch",
     root / "patches/nclr-ios-terrain-memory.patch",
@@ -155,7 +101,6 @@ sources = [
     root / "patches/nclr-menu-pointer.patch",
     root / "patches/nclr-chat-keyboard.patch",
     root / "patches/nclr-chat-safe-area.patch",
-    root / "patches/nclr-chat-history-keyboard.patch",
     root / "patches/nclr-remote-mesh.patch",
     root / "patches/nclr-engine-performance.patch",
     root / "patches/nclr-resolution-recovery.patch",
@@ -164,12 +109,6 @@ sources = [
     root / "patches/nclr-structure-bounds-api.patch",
     root / "patches/nclr-client-seed-api.patch",
     root / "patches/nclr-spawn-chunk-range-api.patch",
-    root / "patches/nclr-tweakeroo-render-apis.patch",
-    root / "patches/nclr-tweakeroo-tick-chat-apis.patch",
-    root / "patches/nclr-tweakeroo-creative-flat-apis.patch",
-    root / "patches/nclr-stack-size-past-99-api.patch",
-    root / "patches/nclr-mod-parity.patch",
-    root / "patches/nclr-abi1-observers.patch",
     root / "patches/nclr-native-ui-hooks.patch",
     root / "patches/nclr-mod-ui.patch", root / "ios/NCLRGlassFrame.m",
     root / "ios/NCLRModPanel.m",
@@ -191,8 +130,6 @@ sources = [
     root / "patches/nclr-shader-detail.patch",
     root / "patches/nclr-shader-angle.patch",
     root / "patches/nclr-shader-flow.patch",
-    root / "patches/nclr-shader-loading.patch",
-    root / "patches/nclr-shader-compat.patch",
     root / "patches/nclr-mobile-guest-stack.patch",
     root / "patches/nclr-switcher-cycle.patch",
     root / "patches/nclr-wasm-call-budget.patch",
@@ -203,7 +140,6 @@ sources = [
     root / "patches/nclr-play.patch",
     root / "patches/nclr-metal-render.patch",
     root / "patches/nclr-render-reuse.patch",
-    root / "patches/fabric-verified-catalog.patch",
     root / "patches/nclr-ios-main-stack.patch", root / "patches/nclr-virtual-cursor.patch",
     root / "patches/nclr-direct-touch-cursor.patch",
     root / "patches/nclr-keybinds-touch-preview.patch",
@@ -235,7 +171,6 @@ sources = [
     root / "tools/fabric/behavior_abi.py",
     root / "patches/fabric-semantic.patch", root / "port/hzr-fabric/semantic.rs",
     root / "port/hzr-bytecode/src/lib.rs", root / "port/hzr-bytecode/src/flow.rs",
-    root / "port/hzr-bytecode/src/mixin.rs",
     root / "port/hzr-export-models/src/vanilla-classes-1.21.1.txt",
     root / "port/hzr-export-models/src/semantic.rs", root / "tools/fabric/static_states.py",
     *sorted((root / "port/hzr-export-models/src/semantic").rglob("*.rs")),
@@ -243,11 +178,9 @@ sources = [
     root / "port/hzr-export-models/src/screens.rs",
     root / "patches/fabric-block-states.patch", root / "port/hzr-fabric/states.rs",
     root / "patches/fabric-state-layouts.patch", root / "port/hzr-fabric/layouts.rs",
-    root / "port/hzr-fabric/local_states.rs", root / "port/hzr-export-models/src/vanilla-symbols-1.21.1.txt",
-    root / "port/hzr-fabric/state_decl.rs",
     root / "port/hzr-fabric/vanilla-states-1.21.1.txt", root / "port/hzr-fabric/nested.rs",
     root / "port/hzr-export-models/src/block_states.rs", root / "tools/fabric/StateReport.java",
-    root / "tools/fabric/state_report.py", root / "tools/fabric/gen_timezone_data.py",
+    root / "tools/fabric/state_report.py",
     root / "patches/fabric-passive-namespaces.patch", root / "port/hzr-fabric/wire-1.21.1.txt",
     root / "scripts/generate-fabric-wire-names.py",
     root / "patches/fabric-registry.patch", root / "port/hzr-fabric/registry.rs", root / "port/hzr-fabric/assets.rs",
@@ -262,7 +195,6 @@ sources = [
     root / "tools/fabric/fixtures/ParcelDesk.java", root / "tools/fabric/fixtures/ParcelClient.java",
     root / "scripts/verify-launcher-ipa.sh",
     *sorted(path for path in (root / "port/hzr-java-runtime/src").rglob("*.rs")),
-    root / "port/hzr-java-runtime/src/timezone_names.bin",
     root / "port/hzr-fabric/game_runtime.rs",
     *sorted(path for path in (root / "port/hzr-fabric/runtime").rglob("*.rs")),
     *sorted(path for path in (root / "port/hzr-fabric-runtime/src").rglob("*.rs")),
@@ -277,42 +209,6 @@ sources = [
     root / "ios/compile-app-icon.sh", root / "ios/icons/BrandIcon.png",
     root / "ios/icons/BrandIconDark.png", root / "ios/NCLRMint.wav",
     root / "ios/icons/NCLRDefaultSteve.png",
-    root / "patches/fabric-state-26-3.patch",
-    root / "patches/fabric-surface-use.patch",
-    root / "patches/nclr-portal-lan-api.patch",
-    root / "patches/nclr-lan-login-mode-pin.patch",
-    root / "patches/nclr-legacy-linux-std.patch",
-    root / "patches/nclr-mod-content-extensions.patch",
-    root / "patches/nclr-sift-mod-api.patch",
-    root / "patches/nclr-dimension-221-compat.patch",
-    root / "patches/nclr-mod-content-json-numbers.patch",
-    root / "patches/nclr-keypad-menu-modifiers.patch",
-    root / "patches/nclr-touchpad-layout-numbers.patch",
-    root / "patches/nclr-json-number-compat.patch",
-    root / "patches/nclr-entity-frame-cost.patch",
-    root / "patches/nclr-hdr-and-shader-limits.patch",
-    root / "patches/nclr-fresh-session.patch",
-    root / "patches/nclr-named-abi.patch",
-    root / "patches/nclr-wasm-precompile.patch",
-    root / "patches/nclr-mod-clock.patch",
-    root / "patches/nclr-wasm-size-limit.patch",
-    root / "patches/nclr-turn-performance.patch",
-    root / "patches/nclr-shader-bandwidth.patch",
-    root / "patches/nclr-shadow-metal.patch",
-    root / "patches/nclr-multiversion-recovery.patch",
-    root / "patches/nclr-high-load-stability.patch",
-    root / "patches/nclr-legacy-world-compat.patch",
-    root / "patches/nclr-shader-disk.patch",
-    root / "patches/nclr-metal-archive.patch",
-    root / "patches/nclr-metal-volume.patch",
-    root / "patches/nclr-shader-recovery.patch",
-    root / "patches/nclr-player-fps.patch",
-    root / "patches/fabric-singleplayer.patch",
-    root / "patches/nclr-fake-player-spawn-anchor.patch",
-    root / "patches/nclr-farm-parity.patch",
-    root / "patches/nclr-verifier-registration.patch",
-    root / "patches/nclr-mob-shear-tool-api.patch",
-    root / "patches/fabric-placement-models.patch", root / "port/hzr-fabric/inheritance.rs",
 ]
 with zipfile.ZipFile(ipa) as archive:
     names = [name for name in archive.namelist() if name.startswith("Payload/") and name.endswith(".app/nclr-build.json")]
@@ -331,7 +227,6 @@ manifest = {
     },
     "ios_target": ios_target,
     "profile": profile,
-    "native_profile": os.environ.get("NCLR_NATIVE_PROFILE", profile),
     "build_number": build_number,
     "commit": git("rev-parse", "HEAD"),
     "dirty": bool(git("status", "--porcelain")),

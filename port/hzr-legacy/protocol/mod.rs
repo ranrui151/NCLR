@@ -22,7 +22,6 @@ mod metadata;
 mod play;
 mod recipes;
 mod records;
-pub mod terrain;
 #[cfg(test)]
 mod tests;
 mod variants;
